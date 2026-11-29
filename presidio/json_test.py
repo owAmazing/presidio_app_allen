@@ -2,7 +2,10 @@
 """
 測試程式_多版本評分_檔案輸入版.py（放在 presidio 資料夾底下；core.py / handler_*.py 在上一層）
 
-用法：python 測試程式_多版本評分_檔案輸入版.py [檔名] [--ablation] [--no-face]   （省略檔名則用 man.jpg）
+用法：python 測試程式_多版本評分_檔案輸入版.py [檔名] [--ablation] [--no-face] [--regex-only]   （省略檔名則用 man.jpg）
+    --regex-only  只跑 regex 規則 (handler_code)：關掉 Presidio / 中英文 NER 模型，不載入模型、速度很快，
+                  用來單獨檢查規則 (尤其是程式碼) 的偵測效果；報告檔名會加 _regex，並標明偵測模式。
+                  對 .json 與圖片 / PDF 都有效。
     --ablation    只對 .json：同一篇文章依序用「不前處理 / 每個前處理步驟單獨開 / 目前預設 / 舊版全開」各跑一次，
                   列出 P / R / F1，並指出每個設定相對於「不前處理」多命中、漏掉、多誤判了哪些實體，
                   用來找出是哪一個前處理步驟讓分數變差 (或變好)。
@@ -49,6 +52,8 @@ except Exception:
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 USE_LISTS = False   # True 才會把敏感清單 / known_entities.txt / 安全清單算進偵測 (評分時請維持 False)
 FACE_BENCH_REPEAT = 5   # 人臉偵測測速：每張圖重複次數
+REGEX_ONLY = False      # --regex-only 會設為 True：只留 regex 規則，關掉所有模型
+MODEL_SOURCES = {"zh", "en"}   # 模型偵測結果的 source；其餘 (regex / 欄位規則) 視為規則
 sys.path.insert(0, os.path.dirname(SCRIPT_DIR))   # core.py / handler_*.py 所在資料夾
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif", ".webp"}
 PDF_EXTS = {".pdf"}
@@ -80,6 +85,23 @@ def _apply_list_setting(core):
     if not USE_LISTS:
         core.entity_store.safe_values = lambda: frozenset()
         core.handler_text.detect_known_entities = lambda text: []   # handler_text.detect 內部也是呼叫這個名稱
+
+
+def _apply_regex_only(handler_text):
+    """--regex-only：把 Presidio / NER 模型關掉 (只影響這個測試程序)，只留 handler_code 的 regex 規則。"""
+    if REGEX_ONLY:
+        handler_text.presidio_matches = lambda text: []
+
+
+def _drop_models(matches):
+    """保險：偵測結果若仍帶有模型來源 (source 為 zh / en)，在 regex-only 模式下一律剔除。"""
+    if not REGEX_ONLY:
+        return matches
+    return [m for m in matches if not (len(m) >= 5 and m[4] in MODEL_SOURCES)]
+
+
+def _mode_text():
+    return "只跑 regex 規則 (模型已關閉)" if REGEX_ONLY else "完整 (regex + 模型)"
 
 
 def _expected_positions(article, answer):
@@ -198,6 +220,7 @@ def run_text_flow(article, answer, result_file):
     except Exception:
         _fail("匯入 core.py（請確認 core.py / handler_*.py 在 presidio 的上一層資料夾）")
     _apply_list_setting(core)
+    _apply_regex_only(core.handler_text)
 
     def detect(text):
         """與 core.anonymize_text 完全相同的偵測 (前處理 -> 規則與模型 -> 座標換算回原文 -> 清單 -> 重疊處理)，
@@ -207,7 +230,7 @@ def run_text_flow(article, answer, result_file):
                 is_code, matches = core.detect_entities(text)
         except Exception:
             _fail("文字/程式碼偵測")
-        return is_code, [(s, e, text[s:e], label) for s, e, label, *_ in matches]
+        return is_code, [(s, e, text[s:e], label) for s, e, label, *_ in _drop_models(matches)]
 
     def timed(step, fn):
         t = time.perf_counter()
@@ -218,12 +241,13 @@ def run_text_flow(article, answer, result_file):
             _fail(step)
         return (time.perf_counter() - t) * 1000, result
 
-    print("\n[暖機] 載入模型中（不計入計時）...")
-    try:
-        with _silence_stdout():
-            core.warmup()
-    except Exception:
-        _fail("core.warmup")
+    print("\n[暖機] " + ("regex-only：略過模型載入" if REGEX_ONLY else "載入模型中（不計入計時）..."))
+    if not REGEX_ONLY:
+        try:
+            with _silence_stdout():
+                core.warmup()
+        except Exception:
+            _fail("core.warmup")
     detect("暖機用測試文字 test123 test@example.com")
     print("[暖機] 完成\n")
 
@@ -233,6 +257,7 @@ def run_text_flow(article, answer, result_file):
     out("剪貼簿敏感資訊防護 - 單篇文章 遮蔽/還原 測試報告（多版本評分，透過 core）")
     out(f"文章長度：{len(article)} 字元　答案筆數：{len(answer)}")
     out(f"清單 (敏感清單 / known_entities / 安全清單)：{'開啟' if USE_LISTS else '關閉 (評分用)'}")
+    out(f"偵測模式：{_mode_text()}")
     out("=" * 78)
 
     # 遮蔽 (save=False：不寫對照表檔到硬碟)；沒偵測到任何內容時 anonymize_text 回傳 None
@@ -269,6 +294,7 @@ def run_ablation(article, answer, result_file):
     except Exception:
         _fail("匯入 core.py / preprocess.py")
     _apply_list_setting(core)
+    _apply_regex_only(core.handler_text)
 
     default = {k: getattr(pp, k) for k in _PP_KEYS}
     off = dict(default, ENABLED=True, OPT_NFKC=False, OPT_INVISIBLE=False, OPT_HTML=False,
@@ -290,12 +316,13 @@ def run_ablation(article, answer, result_file):
     ]
     expected = _expected_positions(article, answer)
 
-    print("\n[暖機] 載入模型中...")
-    try:
-        with _silence_stdout():
-            core.warmup()
-    except Exception:
-        _fail("core.warmup")
+    print("\n[暖機] " + ("regex-only：略過模型載入" if REGEX_ONLY else "載入模型中..."))
+    if not REGEX_ONLY:
+        try:
+            with _silence_stdout():
+                core.warmup()
+        except Exception:
+            _fail("core.warmup")
     print("[暖機] 完成\n")
 
     results = []
@@ -307,7 +334,7 @@ def run_ablation(article, answer, result_file):
                 _, matches = core.detect_entities(article)
         except Exception:
             _fail(f"偵測 ({name})")
-        detected = [(s_, e_, article[s_:e_], label) for s_, e_, label, *_ in matches]
+        detected = [(s_, e_, article[s_:e_], label) for s_, e_, label, *_ in _drop_models(matches)]
         row = {"name": name, "n_det": len(detected)}
         for key, (_, exact, by_label) in zip(("v1", "v2", "v3"), VERSIONS):
             tp, fp, fn = score(expected, detected, exact, by_label)
@@ -319,7 +346,7 @@ def run_ablation(article, answer, result_file):
     lines = []
     out = lines.append
     out("=" * 100)
-    out(f"前處理逐項比較 (--ablation)　文章 {len(article)} 字元　答案 {len(answer)} 筆　清單: {'開啟' if USE_LISTS else '關閉'}")
+    out(f"前處理逐項比較 (--ablation)　文章 {len(article)} 字元　答案 {len(answer)} 筆　清單: {'開啟' if USE_LISTS else '關閉'}　偵測模式: {_mode_text()}")
     out("版本一=位置完全一致+類型相同　版本二=範圍重疊+類型相同　版本三=範圍重疊(不看類型)")
     out("=" * 100)
     out(f"{'設定':<42}{'偵測':>5} | {'v1 TP/FP/FN':>12}{'P':>8}{'R':>8}{'F1':>8}{'ΔF1':>8} | {'v2 F1':>8}{'v3 F1':>8}")
@@ -434,6 +461,7 @@ def run_media_flow(path, answer, result_file):
     except Exception:
         _fail("匯入 handler_media.py（請確認與 core.py 同資料夾且相關套件已安裝）")
 
+    _apply_regex_only(hm.handler_code.handler_text)
     ext = os.path.splitext(path)[1].lower()
     func = hm.mask_pdf if ext in PDF_EXTS else hm.mask_image
     tmp_dir = tempfile.mkdtemp(prefix="presidio_media_test_")
@@ -503,7 +531,7 @@ def run_media_flow(path, answer, result_file):
     out("=" * 78)
     out("\n" + "=" * 78)
     out("剪貼簿敏感資訊防護 - 圖片/PDF 偵測測試報告（多版本評分，透過 handler_media）")
-    out(f"輸入檔案：{path}\n答案筆數：{len(expected)}　人臉遮蔽：{'開啟' if face_on else '關閉'}")
+    out(f"輸入檔案：{path}\n答案筆數：{len(expected)}　人臉遮蔽：{'開啟' if face_on else '關閉'}\n偵測模式：{_mode_text()}")
     out("=" * 78)
     out(f"\n[偵測+遮蔽] handler_media.{func.__name__} 耗時: {elapsed:.3f} ms"
         f"（{'含' if face_on else '不含'}人臉遮蔽）")
@@ -541,16 +569,18 @@ def run_media_flow(path, answer, result_file):
 # ------------------------------- 進入點 -------------------------------
 def main_test():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    global REGEX_ONLY
     ablation = "--ablation" in sys.argv[1:]
+    REGEX_ONLY = "--regex-only" in sys.argv[1:]
     if "--no-face" in sys.argv[1:]:
         os.environ["PII_FACE_ENABLED"] = "0"
-    raw = args[0] if args else "t1.png"
+    raw = args[0] if args else "t2.pdf"
     path = _resolve_path(raw)
     if path is None:
         sys.exit(f"[錯誤] 找不到檔案：{raw}")
     stem, ext = os.path.splitext(os.path.basename(path))
     ext = ext.lower()
-    result_file = os.path.join(SCRIPT_DIR, f"{stem}_{ext.lstrip('.')}_{'ablation' if ablation else 'result'}.txt")
+    result_file = os.path.join(SCRIPT_DIR, f"{stem}_{ext.lstrip('.')}_{'ablation' if ablation else 'result'}{'_regex' if REGEX_ONLY else ''}.txt")
 
     if ext == ".json":
         try:

@@ -31,7 +31,7 @@ import win32gui
 import win32process
 import psutil
 import pyperclip
-
+os.environ["PII_NER_BACKEND"] = "a"
 import handler_text
 import handler_code
 import handler_media

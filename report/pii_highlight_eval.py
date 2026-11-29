@@ -2,18 +2,18 @@ import json
 import argparse
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-
+import matplotlib.pyplot as plt
 # ---------------------------------------------------------------------------
 # 變數一：偵測系統跑出來的結果 (detection result)
 #   格式: [(擷取到的文字, 標記的類別), ...]
 #   → 換成你自己模型/系統的輸出即可
 # ---------------------------------------------------------------------------
-DETECTION_RESULT = [('王志明', 'PERSON'), ('Chih-Ming Wang', 'PERSON'), ('D287654321', 'TW_ID'), ('1985年3月14日', 'DATE_OF_BIRTH'), ('高雄市苓雅區四維三路168號9樓', 'ADDRESS'), ('0912-345-678', 'TW_PHONE'), ('chihming.wang@example.com', 'EMAIL'), ('主治醫師', 'POSITION'), ('李佳蓉', 'PERSON'), ('醫師', 'POSITION'), ('Chia-Jung Lee', 'PERSON'), ('醫師', 'POSITION'), ('TWMD-0098234', 'LICENSE_NUMBER'), ('CGH-20260214-0071', 'MEDICAL_RECORD_NUMBER'), ('2026年2月14日', 'DATE_OF_BIRTH'), ('2026年2月20日', 'DATE_OF_BIRTH'), ('POL-TW-4471982', 'INSURANCE_POLICY_NUMBER'), ('王志明', 'PERSON'), ('陳美玲', 'PERSON'), ('A223456789', 'TW_ID'), ('0933-222-111', 'TW_PHONE'), ('台灣銀行苓雅分行', 'ORGANIZATION'), ('013-001-0012345', 'BANK_ACCOUNT'), ('王志明', 'PERSON'), ('張婉如', 'PERSON'), ('EMP-05821', 'EMPLOYEE_ID'), ('客服', 'POSITION'), ('0800-123-456', 'PHONE_NUMBER'), ('07-2211334', 'PHONE_NUMBER'), ('claims@example-insurance.com.tw', 'EMAIL'), ('CLM-2026-0034127', 'CASE_NUMBER'), ('2026年3月2日', 'DATE_OF_BIRTH'), ('位於高雄市新興區中山一路85號3樓', 'ADDRESS'), ('203.74.12.88', 'IP_ADDRESS')]
+DETECTION_RESULT = [('吳欣儀', 'PERSON'), ('F223456786', 'TW_ID'), ('308552147', 'US_BANK_NUMBER'), ('sharon.wu.1123@yahoo.com.tw', 'EMAIL'), ('新北市板橋區文化路一段25號4樓', 'ADDRESS'), ('陳俊宏', 'PERSON'), ('2023年11月15日', 'DATE_OF_BIRTH'), ('309812765', 'US_BANK_NUMBER'), ('統一編號 82314590', 'TAX_ID'), ('D3456781', 'CREDENTIAL_LIKE'), ('0933-765-432', 'TW_PHONE'), ('林建宏', 'PERSON'), ('2026年4月27日', 'DATE_OF_BIRTH'), ('0912-345-678', 'TW_PHONE'), ('jianhong.lin88@gmail.com', 'EMAIL'), ('BQM-8899', 'LICENSE_PLATE'), ('E158742694', 'TW_ID'), ('陳俊宏', 'PERSON'), ('RBT-8825', 'LICENSE_PLATE'), ('000085739122', 'US_BANK_NUMBER'), ('0910987654', 'TW_PHONE'), ('法務專員', 'POSITION'), ('林雅婷', 'PERSON'), ('陳威明', 'PERSON'), ('EMZ-5689', 'LICENSE_PLATE'), ('012345678901', 'US_BANK_NUMBER'), ('weiming.chen.med@yahoo.com.tw', 'EMAIL'), ('高雄市左營區博愛二路777號8樓', 'ADDRESS'), ('dr.ch', 'URL'), ('https://weiming-scooter-diary.tw。', 'URL'), ('張建國', 'PERSON'), ('319842576', 'US_BANK_NUMBER'), ('E123849506', 'TW_ID'), ('桃園市中壢區龍岡路二段150號', 'ADDRESS'), ('H7329104', 'CREDENTIAL_LIKE'), ('陳怡君', 'PERSON'), ('林柏翰', 'PERSON'), ('統一編號 23060248', 'TAX_ID'), ('0933-728-491', 'TW_PHONE'), ('陳雅婷', 'PERSON'), ('E129384756', 'TW_ID'), ('林建宏', 'PERSON'), ('醫師', 'POSITION'), ('301928475', 'US_BANK_NUMBER'), ('RBT-8392', 'LICENSE_PLATE'), ('司機', 'POSITION'), ('0933-829-104', 'TW_PHONE'), ('院長', 'POSITION'), ('張凱傑', 'PERSON'), ('療師', 'POSITION'), ('https://kj-physio-blog.vercel.app/about，健保卡號', 'URL'), ('000012847593', 'US_BANK_NUMBER'), ('0912-345-882', 'TW_PHONE'), ('kaijie.chang.pt@gmail.com', 'EMAIL'), ('客服', 'POSITION'), ('林雅婷', 'PERSON'), ('E223456784', 'TW_ID'), ('000087654321', 'US_BANK_NUMBER'), ('AKW-5678', 'LICENSE_PLATE'), ('高雄市三民區民族一路456號7樓', 'ADDRESS'), ('315678901', 'US_BANK_NUMBER'), ('https://reurl.cc/upload_ytlin99。', 'URL'), ('林雅婷', 'PERSON'), ('A223456781', 'TW_ID'), ('yating.lin_88@gmail.com', 'EMAIL'), ('A1284567', 'CREDENTIAL_LIKE'), ('BQK-5678', 'LICENSE_PLATE'), ('95880412350911', 'CREDIT_CARD'), ('醫師', 'POSITION'), ('陳建宏', 'PERSON'), ('客服', 'POSITION'), ('林志明', 'PERSON'), ('000088776655', 'US_BANK_NUMBER'), ('H123456789', 'TW_ID'), ('新北市板橋區文化路一段100號8樓', 'ADDRESS'), ('0988-111-222', 'TW_PHONE'), ('客服', 'POSITION'), ('客服', 'POSITION'), ('林佳穎', 'PERSON'), ('陳柏翰', 'PERSON'), ('BKP-5678', 'LICENSE_PLATE'), ('001288334455', 'US_BANK_NUMBER'), ('pohan1993', 'CREDENTIAL_LIKE'), ('pohan_chen93@yahoo.com.tw', 'EMAIL'), ('https://bit.ly/3mK9vQa。', 'URL'), ('林志豪', 'PERSON'), ('000087654321', 'US_BANK_NUMBER'), ('319876543', 'US_BANK_NUMBER'), ('醫師', 'POSITION'), ('陳柏文', 'PERSON'), ('9870134560912', 'US_BANK_NUMBER'), ('護理師', 'POSITION'), ('0912-345-678', 'TW_PHONE'), ('陳柏翰', 'PERSON'), ('MXP-8829', 'LICENSE_PLATE'), ('客服', 'POSITION'), ('林雅婷', 'PERSON'), ('E128473659', 'TW_ID'), ('K8839201', 'CREDENTIAL_LIKE'), ('台新銀行', 'ORGANIZATION'), ('2888-10-0394857-2', 'DATE_TIME'), ('林家宇', 'PERSON'), ('高雄市三民區大昌二路120巷5號3樓', 'ADDRESS'), ('jiayu.lin.80@gmail.com', 'EMAIL'), ('主治醫師', 'POSITION'), ('陳建宏', 'PERSON'), ('E123456783', 'TW_ID'), ('OrthoCare99', 'CREDENTIAL_LIKE'), ('89312330', 'US_BANK_NUMBER'), ('A182736450', 'TW_ID'), ('1990年5月12日', 'DATE_OF_BIRTH'), ('jay.chen1990@gmail.com', 'EMAIL'), ('0988-123-456', 'TW_PHONE'), ('822-098765432109', 'CREDIT_CARD'), ('陳柏翰', 'PERSON'), ('E124567891', 'TW_ID'), ('統一編號 24738592', 'TAX_ID'), ('chenbohan88', 'CREDENTIAL_LIKE'), ('https://drive.google.com/file/d/1aB3c4D5eF6gH7i8jK9/view?usp=sharing。', 'URL'), ('林大衛', 'PERSON'), ('https://chunhao-coder-life.net，身分證字號', 'URL'), ('F128456889', 'TW_ID'), ('001299458231', 'US_BANK_NUMBER'), ('david.lin.0912@gmail.com', 'EMAIL'), ('客服', 'POSITION'), ('陳語萱', 'PERSON'), ('統一編號 82345678', 'TAX_ID'), ('https://reurl.cc/Xq2R5y，軍人補給證號', 'URL'), ('A229837465', 'TW_ID'), ('醫', 'POSITION'), ('dr.lin.army99@yahoo.com.tw', 'EMAIL'), ('陳建宇', 'PERSON'), ('統一編號 82894173', 'TAX_ID'), ('H129837465', 'TW_ID'), ('高雄市左營區博愛二路777號8樓', 'ADDRESS'), ('專員', 'POSITION'), ('林曉梅', 'PERSON'), ('chienyu.chen_88@gmail.com', 'EMAIL'), ('0933-782-194', 'TW_PHONE'), ('林建宇', 'PERSON'), ('H123456786', 'TW_ID'), ('桃園市中壢區新生路二段105巷8號3樓', 'ADDRESS'), ('主治醫師', 'POSITION'), ('張修誠', 'PERSON'), ('台北富邦銀行', 'ORGANIZATION'), ('456102938475', 'DATE_TIME'), ('陳柏翰', 'PERSON'), ('F128394857', 'TW_ID'), ('G987654321', 'CREDENTIAL_LIKE'), ('玉山銀行', 'ORGANIZATION'), ('08089988776655', 'PHONE_NUMBER'), ('skywalker88', 'CREDENTIAL_LIKE'), ('和運佳租車', 'ORGANIZATION'), ('統一編號 54321678', 'TAX_ID'), ('F123456789', 'TW_ID'), ('052345678901', 'PHONE_NUMBER'), ('國泰世華銀行', 'ORGANIZATION'), ('0987-654-321', 'TW_PHONE'), ('zhihao.lin88@yahoo.com.tw', 'EMAIL'), ('E123456783', 'TW_ID'), ('000085431298', 'US_BANK_NUMBER'), ('98813579002144', 'US_BANK_NUMBER'), ('2026年5月12日', 'DATE_OF_BIRTH')]
 
 # ---------------------------------------------------------------------------
 # 變數二：正確答案 (ground truth) 資料檔路徑 —— 內含 article 與 answer
 # ---------------------------------------------------------------------------
-GROUND_TRUTH_FILE = "t1.json" #  python -u "d:\2.programm2\topic\presidio-application\report\pii_highlight_eval.py" --data "d:\2.programm2\topic\presidio-application\presidio\t1.json"
+GROUND_TRUTH_FILE = "t2.json" #  python -u "d:\2.programm2\topic\presidio-application\report\pii_highlight_eval.py" --data "d:\2.programm2\topic\presidio-application\presidio\t2.json"
 
 OUTPUT_IMAGE = "pii_highlight_result.png"
 
@@ -205,6 +205,26 @@ def render_image(lines, font, legend, output_path, max_width,
 
     if unresolved_count:
         note_font = load_font(int(font.size * 0.85), font_path=font.path if hasattr(font, "path") else None)
+        draw.text(
+            (padding, y + 6),
+            f"⚠ 有 {unresolved_count} 筆項目在原文中找不到對應文字，未納入標色（可能是文字被改寫/合併）。",
+            font=note_font,
+            fill=(150, 60, 60),
+        )
+
+    # ---- legend ----
+    y += 20
+    resolved_font_path = getattr(font, "path", None)
+    title_font = load_font(int(font.size * 0.95), font_path=resolved_font_path)
+    # draw.text((padding, y), "圖例說明 (Legend)：", font=title_font, fill=(0, 0, 0))
+    y += legend_swatch + 14
+    for color, desc in legend:
+        draw.rectangle([padding, y, padding + legend_swatch, y + legend_swatch], fill=color, outline=(80, 80, 80))
+        draw.text((padding + legend_swatch + 10, y + 2), desc, font=title_font, fill=(30, 30, 30))
+        y += legend_line_h
+
+    if unresolved_count:
+        note_font = load_font(int(font.size * 0.85), font_path=resolved_font_path)
         draw.text(
             (padding, y + 6),
             f"⚠ 有 {unresolved_count} 筆項目在原文中找不到對應文字，未納入標色（可能是文字被改寫/合併）。",
