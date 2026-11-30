@@ -3,23 +3,29 @@ scan_tree.py - 資料夾掃描結果樹狀圖 (永久記錄 + 危險檔案警告
 ====================================================
 功能
   1. 掃描完後以「資料夾分支圖」顯示整棵樹 (排版沿用 tree_layout.py = 你的第一份分支圖程式)
-  2. 掃描結果永久存檔 (scan_records.json)，下次開啟程式自動載入上次結果
+  2. 掃描結果 (樹狀圖 + 每個檔案的 PII 危險原因) 永久存檔到 presidio/fake/scan_records.json，開啟程式自動載入
   3. 危險檔案換色 (紅色)；含危險檔案的資料夾以紅框 + ⚠數量標示
   4. 滑鼠停在節點上 -> 浮動視窗顯示該節點所有危險資訊 (資料夾 = 底下全部危險檔案)
-  5. 點資料夾 = 進入該資料夾 (只顯示它的子樹，可按「上一層」)；點檔案 = 右側顯示詳細資訊，雙擊開啟
+  5. 點資料夾 = 進入該資料夾 (只顯示它的子樹，可按「上一層」)；點檔案 = 左側顯示詳細資訊：
+     圖片 -> 左側上下對照「修改前 (原檔) / 修改後 (遮蔽後)」；文字檔 -> 直接開啟 (危險檔案會跳警告)；雙擊 = 用預設程式開啟
   6. 之後若危險檔案被「開啟」或「複製」 -> 跳警告訊息 (並寫進記錄，節點外框變橘色)
      * 掃描期間 / 掃描剛結束 3 秒內，即使掃到危險檔案也不跳警告 (只有換色)
 偵測方式 (Windows 的 watchdog 看不到「開啟」，所以多管齊下)
+  - 從檔案總管開啟 : 每秒看「最近使用的項目」(Recent) 資料夾，危險檔案的捷徑被建立/更新就警告
+                    (在檔案總管雙擊、用「開啟檔案」對話框開啟，Windows 都會留下捷徑)
   - 複製到剪貼簿 : 每 0.4 秒看剪貼簿序號，是檔案時比對危險清單 (含資料夾內的危險檔案)
   - 複製到別處   : watchdog 看到新檔案，大小+檔名 (或大小+修改時間) 與危險檔案相同
   - 被程式開啟   : psutil 每 2 秒查哪個程式握著危險檔案的 handle (需 pip install psutil)
   - 移動/改名/修改/刪除 : watchdog，預設不警告 (改 ALERT_KINDS 即可)
-需要：pip install watchdog psutil
+需要：pip install watchdog psutil pillow (pillow 用來顯示修改前後圖片)
 """
 import ctypes
 import json
 import os
 import queue
+import shutil
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -29,23 +35,85 @@ from tkinter import ttk, messagebox, scrolledtext, font as tkfont
 import tree_layout as TL            # 第一份程式 (資料夾分支圖) 存成 tree_layout.py，只用它的排版與繪圖函式
 
 try:
+    from PIL import Image, ImageTk
+    _HAS_PIL = True
+except ImportError:                  # 沒裝 pillow 就無法顯示圖片對照
+    Image = ImageTk = None
+    _HAS_PIL = False
+
+try:
     from watchdog.observers import Observer
     from watchdog.events import FileSystemEventHandler
 except ImportError:                  # 沒裝 watchdog 就只剩剪貼簿 / psutil 偵測
     Observer = None
     FileSystemEventHandler = object
 
-RECORD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_records.json")
+# ---- 樹狀圖方框放大 (UI_SCALE=1.0 為原本大小；tree_layout 的尺寸常數是呼叫時才讀，所以在這裡整體放大即可) ----
+UI_SCALE = 1.0                       # 方框尺寸已直接放大在 tree_layout.py；想再放大就調這個倍率 (例如 1.3)
+FIT_MAX_SCALE = 2.2                  # 「適合視窗」最多放大到幾倍 (原本上限是 1.0，樹小時會留一大片空白)
+if not getattr(TL, "_enlarged", False):
+    for _name in ("NODE_H", "MIN_W", "PAD_X", "H_GAP", "V_GAP", "GR", "SP", "IN_GAP", "CURVE_R"):
+        setattr(TL, _name, round(getattr(TL, _name) * UI_SCALE))
+    TL.BASE_FONT = round(TL.BASE_FONT * UI_SCALE)
+    TL._enlarged = True
+
+IMG_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
+TEXT_EXTS = {".txt", ".md", ".csv", ".tsv", ".log", ".json", ".xml", ".html", ".htm", ".ini", ".cfg",
+             ".yaml", ".yml", ".py", ".js", ".sql", ".bat", ".conf", ".properties"}
+
+
+def _is_text(path):
+    """文字檔判斷：已知副檔名直接算；未知副檔名就看前 4KB 有沒有 NUL 且能解成 utf-8 / big5"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in TEXT_EXTS:
+        return True
+    if ext in IMG_EXTS:
+        return False
+    try:
+        with open(path, "rb") as f:
+            b = f.read(4096)
+    except OSError:
+        return False
+    if not b or b"\0" in b:
+        return False
+    for enc in ("utf-8", "cp950"):
+        for cut in range(4):                         # 讀到一半的多位元組字元不算錯
+            try:
+                b[:len(b) - cut].decode(enc)
+                return True
+            except UnicodeDecodeError:
+                continue
+    return False
+
+
+_TL_DEFAULT = (TL.PREFS, TL.L_STEPS, TL.LEAF_STEPS, TL.K_KEEP, TL.ROOT_KEEP)
+TIP_DELAY = 150                      # 滑鼠在節點上停多久 (毫秒) 才顯示浮動視窗，掠過不顯示 (避免一直建立/銷毀視窗)
+POLL_OPEN_SEC = 4.0                  # psutil 檢查「被開啟」的間隔 (秒)；越小越即時但越吃 CPU
+MAX_ROUND_NODES = 700                # 一次重畫最多畫幾個圓角節點，超過改畫直角 (圓角多邊形很慢)
+
+def _fake_dir():
+    """樹狀圖與 PII 記錄的存放資料夾：<專案>/presidio/fake (本檔若本來就在 presidio 資料夾裡，就用同層的 fake)"""
+    base = os.path.dirname(os.path.abspath(__file__))
+    if os.path.basename(base).lower() != "presidio":
+        base = os.path.join(base, "presidio")
+    return os.path.join(base, "fake")
+
+
+FAKE_DIR = _fake_dir()
+RECORD_FILE = os.path.join(FAKE_DIR, "scan_records.json")
+_OLD_RECORD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_records.json")   # 舊位置：第一次會搬過來
 
 DANGER_COLOR = "#e5484d"             # 危險檔案底色
 ALERT_OUTLINE = "#ff9f1c"            # 曾被開啟/複製過的檔案外框
-SELECT_OUTLINE = "#444"
+SELECT_OUTLINE = "#1f2937"
 ALERT_KINDS = {"opened", "copied"}   # 要跳警告的事件；想加 "moved" / "modified" / "deleted" 自己加
 EXTRA_WATCH_DIRS = []                # 額外監控的資料夾 (例如備份資料夾，用來抓檔案被複製過去)；r"D:\H\Backup_PNG"
 IGNORE_PROCS = {"system", "searchindexer.exe", "msmpeng.exe", "searchprotocolhost.exe"}  # 索引 / 防毒不算「被開啟」
 KIND_TEXT = {"opened": "被開啟", "copied": "被複製", "moved": "被移動/改名",
              "modified": "被修改", "deleted": "被刪除"}
 GRACE_AFTER_SCAN = 3.0               # 掃描結束後幾秒內不警告
+RECENT_DIR = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Recent")   # 檔案總管開啟檔案時 Windows 會在這裡留捷徑
+RECENT_POLL_SEC = 1.0                # 檢查「最近使用的項目」的間隔 (秒)
 
 
 def fmt_size(n):
@@ -80,6 +148,12 @@ class RecordStore:
         self.path = path
         self.lock = threading.RLock()
         self.data = {"last_root": None, "scans": {}}
+        if path == RECORD_FILE and not os.path.exists(path) and os.path.exists(_OLD_RECORD_FILE):
+            try:                                    # 舊版存在程式旁邊：第一次自動搬到 presidio/fake
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                shutil.copyfile(_OLD_RECORD_FILE, path)
+            except OSError:
+                pass
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
@@ -89,12 +163,13 @@ class RecordStore:
             pass
 
     def _flush(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.path)
 
-    def save_scan(self, root, results):
+    def save_scan(self, root, results, dest=None):
         """results: [{"path": 絕對路徑, "unsafe": bool, "reasons": [str, ...]}, ...] (安全的檔案也要給，才會畫在樹上)"""
         with self.lock:
             k = _key(root)
@@ -110,6 +185,7 @@ class RecordStore:
                 files[rel] = {"unsafe": bool(r.get("unsafe")), "reasons": list(r.get("reasons") or []),
                               "size": size, "mtime": mtime, "alerts": old.get(rel, {}).get("alerts", [])}
             self.data["scans"][k] = {"root": os.path.abspath(root), "files": files,
+                                     "dest": os.path.abspath(dest) if dest else None,
                                      "scanned_at": time.strftime("%Y-%m-%d %H:%M:%S")}
             self.data["last_root"] = k
             self._flush()
@@ -182,6 +258,43 @@ def build_tree(root, files):
 # =====================================================================
 # 監控：開啟 / 複製
 # =====================================================================
+def _lnk_target(path):
+    """解析 Windows 捷徑 (.lnk) 的目標路徑 (純 Python，不需 pywin32)；失敗回傳 None。"""
+    try:
+        with open(path, "rb") as f:
+            b = f.read()
+        if len(b) < 0x4C or b[:4] != b"L\x00\x00\x00":
+            return None
+        flags = struct.unpack_from("<I", b, 0x14)[0]
+        off = 0x4C
+        if flags & 0x1:                                    # HasLinkTargetIDList：跳過
+            off += 2 + struct.unpack_from("<H", b, off)[0]
+        if not flags & 0x2:                                # 沒有 LinkInfo：讀不到路徑
+            return None
+        base = off
+        _size, hdr, lflags, _vol, local_off, _net, suffix_off = struct.unpack_from("<7I", b, base)
+        if not lflags & 0x1:
+            return None
+
+        def u16(o):
+            i = o
+            while i + 1 < len(b) and b[i:i + 2] != b"\x00\x00":
+                i += 2
+            return b[o:i].decode("utf-16-le", "replace")
+
+        def ansi(o):
+            i = b.find(b"\x00", o)
+            return b[o:i if i >= 0 else len(b)].decode("mbcs" if sys.platform == "win32" else "utf-8", "replace")
+
+        if hdr >= 0x24:                                    # 有 Unicode 路徑 (中文資料夾名稱才不會變問號)
+            local_u, suffix_u = struct.unpack_from("<2I", b, base + 0x1C)
+            if local_u:
+                return u16(base + local_u) + (u16(base + suffix_u) if suffix_u else "")
+        return ansi(base + local_off) + (ansi(base + suffix_off) if suffix_off else "")
+    except (OSError, struct.error):
+        return None
+
+
 class _Handler(FileSystemEventHandler):
     def __init__(self, w):
         self.w = w
@@ -222,6 +335,7 @@ class DangerWatcher:
         self.on_alert = on_alert
         self.root = None
         self.danger, self.sig_name, self.sig_time = {}, {}, {}
+        self.names = {}                             # 小寫檔名 -> [危險檔案路徑]，用來快速比對「最近使用的項目」
         self.observer = None
         self.paused = False
         self.paused_until = 0.0
@@ -230,12 +344,13 @@ class DangerWatcher:
 
     def set_targets(self, root, files):
         self.root = root
-        self.danger, self.sig_name, self.sig_time = {}, {}, {}
+        self.danger, self.sig_name, self.sig_time, self.names = {}, {}, {}, {}
         for rel, info in files.items():
             if not info.get("unsafe"):
                 continue
             ap = os.path.join(root, rel)
             self.danger[_key(ap)] = ap
+            self.names.setdefault(os.path.basename(rel).lower(), []).append(ap)
             if info.get("size"):
                 self.sig_name[(os.path.basename(rel).lower(), info["size"])] = ap
                 if info.get("mtime"):
@@ -276,6 +391,43 @@ class DangerWatcher:
         if src and _key(src) != _key(path) and st.st_size > 0:
             self.emit("copied", src, f"疑似被複製到：{path}")
 
+    def check_recent(self, lnk):
+        """「最近使用的項目」裡的捷徑被建立 / 更新 = 檔案剛被開啟 (檔案總管雙擊、開啟檔案對話框)"""
+        cands = self.names.get(os.path.basename(lnk)[:-4].lower())   # 捷徑檔名 = 原檔名 + .lnk
+        if not cands:
+            return
+        target = _lnk_target(lnk)
+        if target:
+            src = self.danger.get(_key(target))
+        else:                                       # 解析不出目標：同檔名只有一個危險檔案時才採信
+            src = cands[0] if len(cands) == 1 else None
+        if src:
+            self.emit("opened", src, "從檔案總管 / 開啟檔案對話框開啟 (最近使用的項目)")
+
+    def _poll_recent(self, stop):
+        def snap():
+            out = {}
+            try:
+                with os.scandir(RECENT_DIR) as it:
+                    for e in it:
+                        if e.name.lower().endswith(".lnk"):
+                            try:
+                                out[e.name] = e.stat().st_mtime_ns
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+            return out
+
+        seen = snap()                                # 先記下現況，啟動前已存在的不算
+        while not stop.wait(RECENT_POLL_SEC):
+            cur = snap()
+            if self.active() and self.danger:
+                for name, m in cur.items():
+                    if seen.get(name) != m:
+                        self.check_recent(os.path.join(RECENT_DIR, name))
+            seen = cur
+
     def start(self):
         self.stop()
         if not self.root or not self.danger:
@@ -296,36 +448,48 @@ class DangerWatcher:
             threading.Thread(target=self._poll_open, args=(self._stop,), daemon=True).start()
         except ImportError:
             print("[警告] 未安裝 psutil，無法偵測「被程式開啟」 (pip install psutil)")
+        if os.path.isdir(RECENT_DIR):                # 檔案總管開啟：不需要 watchdog / psutil
+            threading.Thread(target=self._poll_recent, args=(self._stop,), daemon=True).start()
 
     def stop(self):
         self._stop.set()
-        if self.observer is not None:
-            try:
-                self.observer.stop()
-                self.observer.join(timeout=2)
-            except Exception:
-                pass
-            self.observer = None
+        obs, self.observer = self.observer, None
+        if obs is not None:                         # 收尾放到背景執行緒：join 最多等 2 秒，不能卡住畫面
+            def _kill():
+                try:
+                    obs.stop()
+                    obs.join(timeout=2)
+                except Exception:                   # noqa: BLE001
+                    pass
+            threading.Thread(target=_kill, daemon=True).start()
 
     def _poll_open(self, stop):
         import psutil
         me = os.getpid()
-        while not stop.wait(2.0):
+        denied = set()                              # 沒權限讀的程序 (多半是系統程序) 記起來，之後不再浪費時間
+        while not stop.wait(POLL_OPEN_SEC):
             if not self.active() or not self.danger:
                 continue
             for p in psutil.process_iter(["pid", "name"]):
                 if stop.is_set():
                     return
-                if p.info["pid"] == me or (p.info["name"] or "").lower() in IGNORE_PROCS:
+                pid = p.info["pid"]
+                if pid == me or pid in denied or (p.info["name"] or "").lower() in IGNORE_PROCS:
                     continue
                 try:
                     files = p.open_files()
+                except (psutil.AccessDenied, psutil.ZombieProcess):
+                    denied.add(pid)
+                    continue
                 except (psutil.Error, OSError):
                     continue
                 for f in files:
                     s = self.danger.get(os.path.normcase(f.path))
                     if s:
-                        self.emit("opened", s, f"被程式開啟：{p.info['name']} (PID {p.info['pid']})")
+                        self.emit("opened", s, f"被程式開啟：{p.info['name']} (PID {pid})")
+                time.sleep(0.003)                   # 每個程序之間讓出一下，畫面才不會被拖住
+            if len(denied) > 5000:
+                denied.clear()
 
 
 # =====================================================================
@@ -340,6 +504,7 @@ class ScanTreeView(ttk.Frame):
         self.app = app
         self.store = store or RecordStore()
         self.font = tkfont.Font(family=TL.FONT_FAMILY, size=TL.BASE_FONT)
+        self.font_b = tkfont.Font(family=TL.FONT_FAMILY, size=TL.BASE_FONT, weight="bold")   # 資料夾用粗體
         self._wcache = {}
         self.root_dir, self.files, self.index, self.top, self.cur = None, {}, {}, None, ""
         self.scale, self.world, self.ready, self.gen = 1.0, (1, 1), False, 0
@@ -350,13 +515,21 @@ class ScanTreeView(ttk.Frame):
         self._press, self._moved = (0, 0), False
         self._layout_lock = threading.Lock()
         self._tip, self._tip_node = None, None
+        self._tip_job, self._tip_pos, self._tip_size, self._n_draw = None, (0, 0), (0, 0), 0
         self.scanning, self._dialog = False, False
+        self.dest_dir = None                    # 遮蔽後的資料夾 (沒產生檔案時為 None)
+        self._pv, self._pv_tk, self._pv_gen, self._pv_job = {}, {}, 0, None
+        self._last_open = ("", 0.0)
+        try:                                    # 背景執行緒 (排版 / psutil) 吃 CPU 時，讓畫面執行緒更快拿回執行權
+            sys.setswitchinterval(0.001)
+        except Exception:                       # noqa: BLE001
+            pass
         self.alert_q = queue.Queue()
         self.watcher = DangerWatcher(lambda k, s, d: self.alert_q.put((k, s, d)))
         self.monitor = tk.BooleanVar(value=True)
         self._clip_seq = _clip_seq()
         self._build_ui()
-        self.after(300, self.load)
+        self.after(50, self.load)               # 開啟程式就載入上次的樹狀圖與 PII 記錄
         self.after(400, self._pump)
 
     # ---------- 介面 ----------
@@ -376,24 +549,40 @@ class ScanTreeView(ttk.Frame):
 
         pw = ttk.PanedWindow(self, orient="horizontal")
         pw.pack(fill="both", expand=True)
-        left = ttk.Frame(pw)
-        c = self.canvas = tk.Canvas(left, bg="white", highlightthickness=0)
-        hs = ttk.Scrollbar(left, orient="horizontal", command=c.xview)
-        vs = ttk.Scrollbar(left, orient="vertical", command=c.yview)
+
+        # 左：點選節點後的內容 (圖片 = 修改前/後對照；其他 = 文字資訊)
+        left = ttk.Frame(pw, width=460)
+        left.pack_propagate(False)
+        self.crumb_var = tk.StringVar()
+        ttk.Label(left, textvariable=self.crumb_var, wraplength=440).pack(side="top", anchor="w", padx=6, pady=6)
+        self.detail = scrolledtext.ScrolledText(left, width=44, height=9, wrap="word", state="disabled",
+                                                font=(TL.FONT_FAMILY, 10))
+        self.detail.pack(side="bottom", fill="both", expand=True, padx=6, pady=(0, 6))
+        self.img_frame = ttk.Frame(left)
+        self.img_frame.columnconfigure(0, weight=1)
+        self.img_frame.rowconfigure(1, weight=1, uniform="pv")
+        self.img_frame.rowconfigure(3, weight=1, uniform="pv")
+        ttk.Label(self.img_frame, text="修改前 (原檔)", font=(TL.FONT_FAMILY, 10, "bold")).grid(row=0, column=0, sticky="w")
+        self.pv_b = tk.Canvas(self.img_frame, bg="#f3f4f6", height=120, highlightthickness=1, highlightbackground="#d1d5db")
+        self.pv_b.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
+        ttk.Label(self.img_frame, text="修改後 (遮蔽後)", font=(TL.FONT_FAMILY, 10, "bold")).grid(row=2, column=0, sticky="w")
+        self.pv_a = tk.Canvas(self.img_frame, bg="#f3f4f6", height=120, highlightthickness=1, highlightbackground="#d1d5db")
+        self.pv_a.grid(row=3, column=0, sticky="nsew")
+        for cv in (self.pv_b, self.pv_a):
+            cv.bind("<Configure>", lambda e: self._schedule_preview())
+        pw.add(left, weight=1)
+
+        # 右：樹狀圖
+        right = ttk.Frame(pw)
+        c = self.canvas = tk.Canvas(right, bg="#f8fafc", highlightthickness=0)
+        hs = ttk.Scrollbar(right, orient="horizontal", command=c.xview)
+        vs = ttk.Scrollbar(right, orient="vertical", command=c.yview)
         c.configure(xscrollcommand=lambda a, b: (hs.set(a, b), self._check_cull()),
                     yscrollcommand=lambda a, b: (vs.set(a, b), self._check_cull()))
         hs.pack(side="bottom", fill="x")
         vs.pack(side="right", fill="y")
         c.pack(fill="both", expand=True)
-        pw.add(left, weight=4)
-
-        right = ttk.Frame(pw)
-        self.crumb_var = tk.StringVar()
-        ttk.Label(right, textvariable=self.crumb_var, wraplength=360).pack(anchor="w", padx=6, pady=6)
-        self.detail = scrolledtext.ScrolledText(right, width=44, wrap="word", state="disabled",
-                                                font=(TL.FONT_FAMILY, 10))
-        self.detail.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-        pw.add(right, weight=1)
+        pw.add(right, weight=5)
 
         c.bind("<ButtonPress-1>", self._on_press)
         c.bind("<B1-Motion>", self._on_drag)
@@ -418,11 +607,11 @@ class ScanTreeView(ttk.Frame):
         self.watcher.paused = False
         self.watcher.paused_until = time.time() + GRACE_AFTER_SCAN
 
-    def set_results(self, root, results):
+    def set_results(self, root, results, dest=None):
         """掃描完成：存檔 -> 顯示。有危險檔案只換色，不跳警告。"""
         root = os.path.abspath(root)
         try:
-            self.store.save_scan(root, results)
+            self.store.save_scan(root, results, dest)
         finally:
             self.end_scan()                 # 一定要先解除掃描狀態：load() 只在 scanning=False 時才會重新啟動監控
         self.load(root)
@@ -435,6 +624,7 @@ class ScanTreeView(ttk.Frame):
         if not rec:
             return
         self.root_dir, self.files = rec["root"], rec["files"]
+        self.dest_dir = rec.get("dest")
         self.top, self.index = build_tree(self.root_dir, self.files)
         self._assign(self.top)
         bad = self.top["_bad"]
@@ -452,9 +642,11 @@ class ScanTreeView(ttk.Frame):
         if not n.get("is_file") and n.get("_bad"):
             label += f" ⚠{n['_bad']}"
         n["_label"] = label
-        w = self._wcache.get(label)
+        bold = not n.get("is_file")
+        w = self._wcache.get((label, bold))
         if w is None:
-            w = self._wcache[label] = max(TL.MIN_W, self.font.measure(label) + TL.PAD_X * 2)
+            f = self.font_b if bold else self.font
+            w = self._wcache[(label, bold)] = max(TL.MIN_W, f.measure(label) + TL.PAD_X * 2)
         n["_nw"] = w
         for k in n.get("children", ()):
             self._assign(k)
@@ -484,9 +676,18 @@ class ScanTreeView(ttk.Frame):
         self.crumb_var.set("📁 " + (os.path.join(self.root_dir, rel) if rel else self.root_dir))
         box = {}
 
+        total = node.get("_total", 0)
+
         def work():
             with self._layout_lock:
                 try:
+                    if total > 3000:                 # 檔案很多：少試幾種形狀，排版快很多 (形狀略不精細)
+                        TL.PREFS, TL.L_STEPS, TL.LEAF_STEPS, TL.K_KEEP, TL.ROOT_KEEP = (2.2,), 10, 8, 8, 30
+                    elif total > 1000:
+                        TL.PREFS, TL.L_STEPS, TL.LEAF_STEPS, TL.K_KEEP, TL.ROOT_KEEP = (1.4, 4.0), 16, 10, 12, 50
+                    else:
+                        TL.PREFS, TL.L_STEPS, TL.LEAF_STEPS, TL.K_KEEP, TL.ROOT_KEEP = _TL_DEFAULT
+
                     box["wh"] = TL.analyze_layout(node, True, True, verbose=False)
                 except Exception as ex:              # noqa: BLE001
                     box["e"] = ex
@@ -538,6 +739,7 @@ class ScanTreeView(ttk.Frame):
         vx0, vy0, vx1, vy1 = self._view_world()
         pw, ph = vx1 - vx0, vy1 - vy0
         self._drawn = (vx0 - pw, vy0 - ph, vx1 + pw, vy1 + ph)
+        self._n_draw = 0
         self._draw_tree(self.index[self.cur])
         self.zoom_var.set(f"縮放 {int(self.scale * 100)}%")
 
@@ -550,7 +752,7 @@ class ScanTreeView(ttk.Frame):
             return
         self._draw_node(n)
         lw = max(1, round(2 * self.scale))
-        curved = self.scale >= TL.LOD_NO_ROUND
+        curved = self.scale >= TL.LOD_NO_ROUND and self._n_draw < MAX_ROUND_NODES
         for pts, r in n["_lines"]:
             if curved and r > 0:
                 pts = TL._round_poly(pts, r)
@@ -573,15 +775,19 @@ class ScanTreeView(ttk.Frame):
         x1, y1, x2, y2 = (self._tx(x - w / 2), self._tx(y - TL.NODE_H / 2),
                           self._tx(x + w / 2), self._tx(y + TL.NODE_H / 2))
         if n["path"] == self.sel:
-            outline, ow = SELECT_OUTLINE, 2
+            outline, ow = SELECT_OUTLINE, 3
         elif n.get("_alert"):
             outline, ow = ALERT_OUTLINE, 3
         elif not is_file and n.get("_bad"):
-            outline, ow = DANGER_COLOR, 2
+            outline, ow = DANGER_COLOR, 3
         else:
-            outline, ow = "", 1
-        if s >= TL.LOD_NO_ROUND:
-            item = TL.rounded_rect(c, x1, y1, x2, y2, 6 * s, fill=n["color"], outline=outline,
+            outline, ow = TL.shade(n["color"], 0.8), 1          # 外框用底色加深，邊緣比較俐落
+        self._n_draw += 1
+        rounded = s >= TL.LOD_NO_ROUND and self._n_draw <= MAX_ROUND_NODES
+        if rounded and not is_file and s >= 0.5:                 # 資料夾加一層淡淡的陰影 (沒有 node 標籤，不會被點到)
+            TL.rounded_rect(c, x1 + 2, y1 + 3, x2 + 2, y2 + 3, TL.CURVE_R * s, fill="#e2e8f0", outline="")
+        if rounded:
+            item = TL.rounded_rect(c, x1, y1, x2, y2, TL.CURVE_R * s, fill=n["color"], outline=outline,
                                    width=ow, tags=("node",))
         else:
             item = c.create_rectangle(x1, y1, x2, y2, fill=n["color"], outline=outline,
@@ -589,8 +795,9 @@ class ScanTreeView(ttk.Frame):
         self.item_node[item] = n
         fsize = round(TL.BASE_FONT * s)
         if fsize >= 5:
-            t = c.create_text(self._tx(x), self._tx(y), text=n["_label"], font=(TL.FONT_FAMILY, fsize),
-                              fill="white" if bad_file else "#333", tags=("node",))
+            font = (TL.FONT_FAMILY, fsize) if is_file else (TL.FONT_FAMILY, fsize, "bold")
+            t = c.create_text(self._tx(x), self._tx(y), text=n["_label"], font=font,
+                              fill="white" if bad_file else "#1f2937", tags=("node",))
             self.item_node[t] = n
 
     def _schedule_redraw(self, ms=120):
@@ -642,7 +849,7 @@ class ScanTreeView(ttk.Frame):
         self.update_idletasks()
         c = self.canvas
         w, h = self.world
-        s = min((c.winfo_width() - 2 * TL.MARGIN) / max(w, 1), (c.winfo_height() - 2 * TL.MARGIN) / max(h, 1), 1.0)
+        s = min((c.winfo_width() - 2 * TL.MARGIN) / max(w, 1), (c.winfo_height() - 2 * TL.MARGIN) / max(h, 1), FIT_MAX_SCALE)
         self.scale = max(TL.MIN_SCALE, s)
         self._set_region()
         c.xview_moveto(0)
@@ -701,15 +908,17 @@ class ScanTreeView(ttk.Frame):
             why = "；".join(reasons) if reasons else "(未提供原因)"
             out.append(f"⚠ {r}\n     {why}" if full else f"⚠ {r}　｜　{why}")
         if len(lst) > limit:
-            out.append(f"…另有 {len(lst) - limit} 個危險檔案 (點擊節點，右側可看完整清單)")
+            out.append(f"…另有 {len(lst) - limit} 個危險檔案 (點擊節點，左側可看完整清單)")
         return "\n".join(out)
 
-    def _place_tip(self, x_root, y_root):
+    def _place_tip(self, x_root, y_root, measure=False):
         tw = self._tip
         if tw is None:
             return
-        tw.update_idletasks()
-        w, h = tw.winfo_reqwidth(), tw.winfo_reqheight()
+        if measure:                             # 只在剛建立時量一次大小；之後移動只算座標，不重排版
+            tw.update_idletasks()
+            self._tip_size = (tw.winfo_reqwidth(), tw.winfo_reqheight())
+        w, h = self._tip_size
         sw, sh = tw.winfo_screenwidth(), tw.winfo_screenheight()
         x, y = x_root + 16, y_root + 14
         if x + w > sw:
@@ -723,11 +932,21 @@ class ScanTreeView(ttk.Frame):
         if n is None:
             self._hide_tip()
             return
-        if n is self._tip_node and self._tip is not None:
-            self._place_tip(e.x_root, e.y_root)
+        if n is self._tip_node:
+            self._tip_pos = (e.x_root, e.y_root)
+            if self._tip is not None:
+                self._place_tip(e.x_root, e.y_root)
             return
         self._hide_tip()
         self._tip_node = n
+        self._tip_pos = (e.x_root, e.y_root)
+        self._tip_job = self.after(TIP_DELAY, self._show_tip)     # 停一下才顯示
+
+    def _show_tip(self):
+        self._tip_job = None
+        n = self._tip_node
+        if n is None or not self.ready:
+            return
         tw = self._tip = tk.Toplevel(self)
         tw.wm_overrideredirect(True)
         tw.wm_attributes("-topmost", True)
@@ -735,9 +954,12 @@ class ScanTreeView(ttk.Frame):
         tk.Label(tw, text=self._describe(n), justify="left", anchor="w", wraplength=640,
                  bg="#fff1f0" if bad else "#f8fafc", fg="#222", relief="solid", bd=1,
                  padx=8, pady=6, font=(TL.FONT_FAMILY, 10)).pack()
-        self._place_tip(e.x_root, e.y_root)
+        self._place_tip(*self._tip_pos, measure=True)
 
     def _hide_tip(self):
+        if self._tip_job is not None:
+            self.after_cancel(self._tip_job)
+            self._tip_job = None
         if self._tip is not None:
             self._tip.destroy()
         self._tip, self._tip_node = None, None
@@ -748,6 +970,18 @@ class ScanTreeView(ttk.Frame):
         self.detail.insert("1.0", text)
         self.detail.configure(state="disabled")
 
+    def _show_images(self, on):
+        """左側：on=True 顯示上下對照的圖片區 (文字資訊縮到下方)；False 則文字資訊佔滿"""
+        if on:
+            self.detail.pack_configure(expand=False, fill="x")
+            self.detail.configure(height=7)
+            self.img_frame.pack(side="top", fill="both", expand=True, padx=6, pady=(0, 6))
+        else:
+            self._pv_gen += 1                       # 作廢還在載入的圖片
+            self.img_frame.pack_forget()
+            self.detail.pack_configure(expand=True, fill="both")
+            self.detail.configure(height=9)
+
     def _on_release(self, _):
         if self._moved or not self.ready:
             return
@@ -757,18 +991,136 @@ class ScanTreeView(ttk.Frame):
         self._hide_tip()
         self.sel = n["path"]
         self._set_detail(self._describe(n, full=True))
-        if not n.get("is_file") and n["path"] != self.cur and n.get("children"):
+        if n.get("is_file"):
+            self._on_file_click(n)
+            self.draw()
+            return
+        self._show_images(False)
+        if n["path"] != self.cur and n.get("children"):
             self._show(n["path"])                      # 點資料夾 = 進入
         else:
             self.draw()
 
+    def _on_file_click(self, n):
+        ab = os.path.join(self.root_dir, n["path"])
+        ext = os.path.splitext(ab)[1].lower()
+        self._mute(ab)
+        if ext in IMG_EXTS:                            # 圖片：左側上下對照 修改前 / 修改後
+            self._show_images(True)
+            self._load_preview(n)
+            return
+        self._show_images(False)
+        if _is_text(ab):                               # 文字檔：直接開啟 (危險檔案會跳警告)
+            self._open_file(n)
+
     def _on_double(self, _):
         n = self._node_under_cursor()
         if n is not None and n.get("is_file"):
+            self._open_file(n)
+
+    def _mute(self, path):
+        """本程式自己讀檔 (預覽圖片、判斷是不是文字檔) 不算「被開啟」：讓這個檔案暫時不觸發警告"""
+        self.watcher._last[("opened", _key(path))] = time.time()
+
+    def _open_file(self, n):
+        """用預設程式開啟檔案；若是危險檔案，開啟後跳警告 (並寫進記錄、節點外框變橘色)"""
+        ab = os.path.join(self.root_dir, n["path"])
+        now = time.time()
+        if self._last_open[0] == ab and now - self._last_open[1] < 1.5:
+            return                                      # 雙擊會連送兩次放開事件，只開一次
+        self._last_open = (ab, now)
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(ab)
+            else:
+                subprocess.Popen(["xdg-open", ab])
+        except Exception as ex:                        # noqa: BLE001
+            messagebox.showerror("開啟失敗", str(ex))
+            return
+        if n["info"]["unsafe"] and not self.scanning:
+            self.watcher._last[("opened", _key(ab))] = now      # 避免 psutil 又對同一次開啟重複警告
+            self.after(300, lambda: self._warn_opened(ab))
+
+    def _warn_opened(self, ab):
+        if self._dialog or not self.root_dir:
+            return
+        self._handle_alerts([("opened", ab, "從樹狀圖點擊開啟")])
+
+    # ---------- 修改前 / 修改後 圖片 ----------
+    @staticmethod
+    def _read_image(path, missing):
+        try:
+            if not os.path.isfile(path):
+                return missing
+            im = Image.open(path)
             try:
-                os.startfile(os.path.join(self.root_dir, n["path"]))
-            except Exception as ex:                    # noqa: BLE001
-                messagebox.showerror("開啟失敗", str(ex))
+                im.draft("RGB", (1800, 1800))          # JPEG 先縮小再解碼，大圖快很多
+            except Exception:                          # noqa: BLE001
+                pass
+            im.thumbnail((1800, 1800))
+            return im if im.mode in ("RGB", "RGBA") else im.convert("RGBA" if "A" in im.mode else "RGB")
+        except Exception as ex:                        # noqa: BLE001
+            return f"無法讀取圖片：{ex}"
+
+    def _load_preview(self, n):
+        rel = n["path"]
+        if not _HAS_PIL:
+            self._pv = {"b": "需要安裝 pillow 才能顯示圖片\n(pip install pillow)", "a": ""}
+            self._render_preview()
+            return
+        ab = os.path.join(self.root_dir, rel)
+        mk = os.path.join(self.dest_dir, rel) if self.dest_dir else None
+        self._mute(ab)
+        self._pv_gen += 1
+        gen = self._pv_gen
+        self._pv = {"b": "載入中…", "a": "載入中…"}
+        self._render_preview()
+        box = {}
+
+        def work():
+            box["b"] = self._read_image(ab, "找不到原檔")
+            if not mk:
+                box["a"] = "未產生遮蔽後的檔案\n(掃描時沒有勾選「產生遮蔽後的檔案」)"
+            else:
+                box["a"] = self._read_image(mk, "找不到遮蔽後的檔案\n" + mk)
+
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+
+        def poll():
+            if th.is_alive():
+                self.after(50, poll)
+                return
+            if gen != self._pv_gen:                    # 已經點了別的節點
+                return
+            self._pv = box
+            self._render_preview()
+
+        self.after(50, poll)
+
+    def _schedule_preview(self):
+        if self._pv_job is not None:
+            self.after_cancel(self._pv_job)
+        self._pv_job = self.after(80, self._render_preview)
+
+    def _render_preview(self):
+        self._pv_job = None
+        for key, cv in (("b", self.pv_b), ("a", self.pv_a)):
+            cv.delete("all")
+            w, h = cv.winfo_width(), cv.winfo_height()
+            if w < 24 or h < 24:
+                continue
+            v = self._pv.get(key)
+            if v is None or isinstance(v, str):
+                self._pv_tk[key] = None
+                cv.create_text(w / 2, h / 2, text=v or "", width=w - 24, fill="#6b7280",
+                               font=(TL.FONT_FAMILY, 10), justify="center")
+                continue
+            r = min((w - 4) / v.width, (h - 4) / v.height, 2.0)        # 依面板大小縮放 (小圖最多放大 2 倍)
+            size = (max(1, int(v.width * r)), max(1, int(v.height * r)))
+            im = v if size == v.size else v.resize(size, Image.LANCZOS)
+            self._pv_tk[key] = ImageTk.PhotoImage(im)                  # 要留著參照，否則不顯示
+            cv.create_image(w / 2, h / 2, image=self._pv_tk[key])
 
     # ---------- 警告 ----------
     def _check_clipboard(self):
@@ -818,11 +1170,27 @@ class ScanTreeView(ttk.Frame):
         if len(items) > 10:
             lines.append(f"…另有 {len(items) - 10} 筆")
         self.draw()
+        top = self.winfo_toplevel()
+        try:                                       # 使用者在檔案總管時，視窗可能在背景或縮小：拉到最上層才看得到
+            top.deiconify()
+            top.lift()
+            top.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except Exception:                          # noqa: BLE001
+            pass
         self._dialog = True
         try:
-            messagebox.showwarning("危險檔案警告", "\n".join(lines), parent=self.winfo_toplevel())
+            messagebox.showwarning("危險檔案警告", "\n".join(lines), parent=top)
         finally:
             self._dialog = False
+            try:
+                top.attributes("-topmost", False)
+            except tk.TclError:
+                pass
 
 
 # =====================================================================

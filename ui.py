@@ -2,8 +2,8 @@
 ui.py - 剪貼簿敏感資訊防護 圖形介面 (tkinter，不需額外安裝)
 ====================================================
 與 main.py 互相獨立，只 import core.py / entity_store.py / hotkey_service.py。
-外觀 (顏色 / 尺寸 / 字型 / 按鈕樣式) 集中在 theme.py；資料夾掃描分頁在 scan_tab.py；
-掃描結果樹狀圖 (永久記錄 / 危險檔案警告) 在 scan_tree.py (排版用 tree_layout.py)。
+外觀集中在 theme.py；資料夾掃描分頁在 scan_tab.py；掃描樹狀圖在 scan_tree.py (排版用 tree_layout.py)。
+樹狀圖與 PII 記錄存在 presidio/fake/scan_records.json，開啟程式時自動載入。
 分頁：
   - 文字      貼上/輸入文字，選擇「遮蔽」或「還原」後按「判斷」；無變化時依情況提示使用者。
               判斷完輸入框會清空，結果接在結果框原有內容後面 (結果不會被清掉，要清再按「清空」)。
@@ -18,7 +18,7 @@ ui.py - 剪貼簿敏感資訊防護 圖形介面 (tkinter，不需額外安裝)
               / 新增敏感資料 (類型可不填，由模型判斷) / 黑名單 / 安全清單 (永遠不遮蔽)
   - 快速鍵    錄製並更改快速鍵、啟動/停止全域快速鍵
   - 對照表    遮蔽標籤與原文的對照 (結束時刪除；名單不會)
-版面：各區塊之間的分隔線可以用滑鼠拖曳調整大小，縮放視窗時說明文字會自動換行、表格欄位會自動伸縮。
+版面：分隔線可拖曳調整大小。
 耗時工作在背景執行緒跑，介面不會卡住；所有 print 顯示在下方記錄區。
 """
 import os
@@ -27,6 +27,7 @@ import sys
 import queue
 import threading
 import subprocess
+import time
 import importlib
 import importlib.util
 import tkinter as tk
@@ -37,8 +38,8 @@ import core
 import entity_store
 import hotkey_service
 import preprocess
-from theme import (apply_theme, enable_dpi_awareness, font_report, style_text, style_listbox,
-                   hint_label, auto_wrap, make_tree, zebra, ui_font,
+from theme import (apply_theme, enable_dpi_awareness, style_text, style_listbox,
+                   auto_wrap, make_tree, zebra, ui_font,
                    THEME as T, LAYOUT as L, BTN as B)
 from scan_tab import ScanTab
 from scan_tree import ScanTreeView
@@ -181,13 +182,24 @@ class App(tk.Tk):
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
-        print(font_report())
         print(f"[就緒] 對照表 {len(self.mapping)} 筆、敏感清單 {entity_store.items_count()} 筆、"
               f"安全清單 {len(entity_store.load_safe())} 筆、黑名單 {len(entity_store.load_blocked())} 筆")
         if self.face_var.get():
             ok, why = self._check_face_ready()
             print("[人臉遮蔽] 已開啟" if ok else f"[警告] 人臉遮蔽已開啟但環境不完整：{why}")
-        self._start(core.warmup, "載入模型中…", None)  # 背景預熱
+        self._start(self._warmup_all, "載入模型中…", None)  # 背景預熱
+
+    def _warmup_all(self):
+        """背景預熱：文字模型 + RapidOCR (圖片 / PDF 第一次處理才不用等模型載入)。"""
+        core.warmup()
+        try:
+            hm = importlib.import_module(MEDIA_MODULE)
+            if hm.ocr_available():
+                hm.warmup_ocr()
+            else:
+                print("[警告] 未安裝 RapidOCR (pip install rapidocr-onnxruntime)，圖片 / PDF 的文字無法偵測")
+        except Exception as e:
+            print(f"[警告] OCR 預先載入失敗：{e}")
 
     # ================= 介面 =================
     def _build(self):
@@ -198,8 +210,6 @@ class App(tk.Tk):
         head.pack(fill="x")
         tk.Label(head, text="剪貼簿敏感資訊防護", bg=T["header"], fg="white",
                  font=ui_font(6, True)).pack(side="left", padx=16, pady=10)
-        tk.Label(head, text="遮蔽 · 還原 · 檔案去識別化 (含人臉) · 資料夾掃描", bg=T["header"], fg=T["header_sub"],
-                 font=ui_font()).pack(side="left")
 
         # ---- 最下方狀態列 (先 pack，視窗再小也不會被擠掉) ----
         self.status = tk.StringVar(value="就緒")
@@ -209,7 +219,7 @@ class App(tk.Tk):
         self.main_pane = ttk.PanedWindow(self, orient="vertical")
         self.main_pane.pack(fill="both", expand=True, padx=pad, pady=(pad, pad))
         top = ttk.Frame(self.main_pane)
-        lg = ttk.LabelFrame(self.main_pane, text="記錄 (上方分隔線可拖曳調整高度)")
+        lg = ttk.LabelFrame(self.main_pane, text="記錄")
         self.main_pane.add(top, weight=5)
         self.main_pane.add(lg, weight=1)
 
@@ -244,17 +254,10 @@ class App(tk.Tk):
         mode_bar.pack(fill="x", pady=(3, 5))
         ttk.Label(mode_bar, text="處理方式：").pack(side="left")
         self.text_action_var = tk.StringVar(value="mask")
-        ttk.Radiobutton(mode_bar, text="遮蔽（保留已存在標籤）", variable=self.text_action_var,
+        ttk.Radiobutton(mode_bar, text="遮蔽", variable=self.text_action_var,
                         value="mask").pack(side="left", padx=(5, 15))
-        ttk.Radiobutton(mode_bar, text="還原（依對照表）", variable=self.text_action_var,
+        ttk.Radiobutton(mode_bar, text="還原", variable=self.text_action_var,
                         value="restore").pack(side="left")
-        hint_label(t, "A（uer/roberta-base-finetuned-cluener2020-chinese）  "
-                      "C（Davlan/bert-base-multilingual-cased-ner-hrl）", pady=(0, 5))
-
-        # 在文字分頁保留最近一次的處理狀態，提示視窗關閉後仍可查看。
-        self.text_notice_var = tk.StringVar(value="選擇遮蔽或還原，按「判斷」執行。")
-        hint_label(t, textvariable=self.text_notice_var, style="Info.TLabel", pady=(0, 5))
-
         # 底部按鈕先 pack (side=bottom)
         bar2 = ttk.Frame(t)
         bar2.pack(side="bottom", fill="x", pady=4)
@@ -294,10 +297,8 @@ class App(tk.Tk):
         face_bar.pack(fill="x", pady=(0, 4))
         self.face_var = tk.BooleanVar(
             value=os.environ.get("PII_FACE_ENABLED", "1").strip().lower() not in _FACE_OFF)
-        ttk.Checkbutton(face_bar, text="遮蔽人臉 (圖片 / PDF，本機 YuNet 離線偵測)",
+        ttk.Checkbutton(face_bar, text="遮蔽人臉",
                         variable=self.face_var, command=self._toggle_face).pack(side="left")
-        ttk.Label(face_bar, text="　此設定同樣套用到「資料夾掃描」分頁",
-                  style="Info.TLabel").pack(side="left")
 
         bar2 = ttk.Frame(f)
         bar2.pack(side="bottom", fill="x", pady=4)
@@ -403,13 +404,6 @@ class App(tk.Tk):
         ttk.Button(bar, text="重新整理", style=B["default"], command=self.refresh_lists).pack(side="left", padx=2)
         ttk.Label(bar, textvariable=self.items_info, style="Info.TLabel").pack(side="left", padx=10)
         self.item_filter.trace_add("write", lambda *_: self.refresh_lists())
-        # 說明文字先 pack 在底部，表格吃剩下的空間
-        hint_label(f, (
-            "• 點一下最左邊的「刪除」(或選取後按 Delete / 「刪除選取」) 就會立刻刪除，不會再問。\n"
-            "• 刪掉的值會進「黑名單」，之後永遠不會再被自動加進這份清單；想反悔到「黑名單」分頁移出即可。\n"
-            "• 「標為安全」會把值放進「安全清單」：之後偵測到也不遮蔽。\n"
-            f"• 清單存在 {entity_store.SENSITIVE_FILE}，結束程式時不會被刪除；內容是明碼，請注意檔案權限。"),
-            side="bottom", padx=4, pady=4)
         self.items_tree = make_tree(f, [("x", "刪除", 70, "center"), ("value", "敏感資料 ", 280, "w"),
                                         ("label", "類型", 130, "w"), ("count", "次數", 70, "center"),
                                         ("how", "類型判斷", 150, "w"), ("last", "最近出現", 150, "w"),
@@ -428,17 +422,11 @@ class App(tk.Tk):
         apane.add(a_top, weight=1)
         apane.add(a_bot, weight=2)
 
-        ttk.Label(a_top, text="輸入要加入敏感清單的資料 (一行一筆；可只填值，也可寫成「類型<Tab>值」)："
-                  ).pack(anchor="w", pady=(6, 2))
+        ttk.Label(a_top, text="一行一筆：值，或「類型<Tab>值」").pack(anchor="w", pady=(6, 2))
         bar = ttk.Frame(a_top)
         bar.pack(side="bottom", fill="x", pady=6)
         self.txt_add = scrolledtext.ScrolledText(a_top, height=5, wrap="word", undo=True)
         style_text(self.txt_add)
-        # 說明文字與按鈕列先排好，文字框吃剩下的空間
-        hint_label(a_top, (
-            "• 類型不用填：選「自動判斷」(預設) 時，系統會用規則與模型 (Presidio、中文 NER) 判斷這個值是人名、機構、地址、電話…；"
-            "實在判斷不出來才標成 SENSITIVE。想自己指定就從下拉選單挑，或直接輸入。\n"
-            "• 如果值原本在黑名單或安全清單裡，明確手動新增會自動把它移出。"), side="bottom", pady=(0, 4))
         self.txt_add.pack(fill="both", expand=True, padx=2)
 
         ttk.Label(bar, text="類型：").pack(side="left")
@@ -463,10 +451,6 @@ class App(tk.Tk):
         ttk.Button(bar, text="移出黑名單 (選取)", style=B["teal"], command=self.unblock_selected).pack(side="left")
         self.blocked_info = tk.StringVar()
         ttk.Label(bar, textvariable=self.blocked_info, style="Info.TLabel").pack(side="left", padx=10)
-        hint_label(b, (
-            "黑名單：從敏感清單刪除的值。這些值永遠不會再被「自動」加進敏感清單 "
-            "(模型仍可能在文字裡偵測到並遮蔽它，只是不會再被記錄)。點最左邊的「移出」可立刻移出。檔案永久保留："
-            f"{entity_store.BLOCKED_FILE}"), side="bottom", padx=4, pady=4)
         self.blocked_tree = make_tree(b, [("x", "移出", 70, "center"), ("value", "值 ", 320, "w"),
                                           ("label", "原類型", 140, "w"), ("count", "原次數", 80, "center"),
                                           ("at", "加入黑名單時間", 170, "w")])
@@ -487,9 +471,6 @@ class App(tk.Tk):
         ttk.Button(bar, text="移出安全清單 (選取)", style=B["warn"], command=self.unsafe_selected).pack(side="left", padx=(12, 2))
         self.safe_info = tk.StringVar()
         ttk.Label(bar, textvariable=self.safe_info, style="Info.TLabel").pack(side="left", padx=10)
-        hint_label(sf, (
-            "安全清單：確認「不是敏感資料」的值 (例如公司公開的名稱、範例帳號)。偵測結果剛好等於清單裡的值時會直接略過、不遮蔽，"
-            f"也不會被記進敏感清單。檔案永久保留：{entity_store.SAFE_FILE}"), side="bottom", padx=4, pady=4)
         self.safe_tree = make_tree(sf, [("x", "移出", 70, "center"), ("value", "值 ", 340, "w"),
                                         ("note", "備註", 240, "w"), ("at", "加入時間", 170, "w")])
         self.safe_tree.bind("<ButtonRelease-1>", lambda e: self._click_x(
@@ -637,7 +618,7 @@ class App(tk.Tk):
         self.hk_mode = tk.StringVar(value="")
         self.svc_state = tk.StringVar(value="全域快速鍵：未啟動")
 
-        box = ttk.LabelFrame(parent, text="快速鍵設定 (按「錄製」後直接按下想用的組合鍵)")
+        box = ttk.LabelFrame(parent, text="快速鍵")
         box.pack(fill="x", padx=4, pady=8)
         box.columnconfigure(1, weight=1)
 
@@ -675,22 +656,11 @@ class App(tk.Tk):
         self.btn_svc.pack(side="left", padx=(16, 4))
         ttk.Label(bar, textvariable=self.svc_state, style="Info.TLabel").pack(side="left", padx=8)
 
-        tip = ("說明：\n"
-               "• 模式 A：貼上欄有值。複製只產生覆蓋結果，按貼上快速鍵才會貼出去，原生 Ctrl+C / Ctrl+V 不受影響 (例如 Ctrl+Alt+C / Ctrl+Alt+V)。\n"
-               "• 模式 A 且設成 Ctrl+C / Ctrl+V：原生複製貼上會被取代，並監聽剪貼簿——右鍵複製、網頁複製鈕、Ctrl+X 也會處理；\n"
-               "  複製後剪貼簿就會是處理後的內容 (不保留原文)，所以右鍵貼上貼出的也是處理後的內容。\n"
-               "• 模式 B：貼上欄清空，複製鍵通常設成 Ctrl+C。複製時直接覆寫剪貼簿，之後用原生 Ctrl+V 貼上；"
-               "處理完成前就貼上會貼出原始內容。\n"
-               "• 設定存在 hotkeys.json，命令列的 main.py 啟動時也會讀取同一份設定。\n"
-               "• 全域快速鍵由本視窗提供；關閉視窗後即停止。")
-        hint_label(parent, tip, padx=8, pady=8)
-
     def _update_mode_label(self):
         if self.hk_paste.get().strip():
-            self.hk_mode.set("目前模式：A (專屬快速鍵)。複製鍵產生覆蓋結果，貼上鍵才貼出，剪貼簿貼完會還原。")
+            self.hk_mode.set("模式 A (專屬快速鍵)")
         else:
-            self.hk_mode.set("目前模式：B (Ctrl+C 直接模式)。複製時直接覆寫剪貼簿，之後按原生 Ctrl+V 貼上。"
-                             "若複製鍵設為 Ctrl+C，在終端機按 Ctrl+C 也會觸發。")
+            self.hk_mode.set("模式 B (Ctrl+C 直接模式)")
 
     def _record(self, var, entry):
         self._recording = (var, entry)
@@ -816,19 +786,39 @@ class App(tk.Tk):
             return "info"
         return None
 
+    LOG_MAX_LINES = 3000      # 記錄區最多保留幾行，超過就從最舊的刪掉 (越積越多會越來越慢)
+
+    def _flush_log(self, chunks):
+        """把一批記錄一次寫進記錄區 (原本每個 print 都插入 + 捲動一次，量大時會卡住畫面)"""
+        if not chunks:
+            return
+        self.log.configure(state="normal")
+        for text, tag in chunks:
+            self.log.insert("end", text, tag)
+        n = int(self.log.index("end-1c").split(".")[0])
+        if n > self.LOG_MAX_LINES:
+            self.log.delete("1.0", f"{n - self.LOG_MAX_LINES + 500}.0")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
     def _poll(self):
+        t0 = time.perf_counter()
+        chunks = []                       # [[文字, 顏色標籤], ...]，相鄰同色的合併
         try:
-            while True:
+            while time.perf_counter() - t0 < 0.04:     # 每輪最多花 40 毫秒，其餘留到下一輪
                 item = self.q.get_nowait()
                 if item[0] == "log":
-                    self.log.configure(state="normal")
-                    self.log.insert("end", item[1], self._log_tag(item[1]))
-                    self.log.see("end")
-                    self.log.configure(state="disabled")
+                    tag = self._log_tag(item[1])
+                    if chunks and chunks[-1][1] == tag:
+                        chunks[-1][0] += item[1]
+                    else:
+                        chunks.append([item[1], tag])
                 elif item[0] == "status":
                     if self.busy:
                         self.status.set(item[1])
                 elif item[0] == "done":
+                    self._flush_log(chunks)           # 先把記錄寫完，順序才對
+                    chunks = []
                     _, result, err = item
                     self._set_busy(False)
                     cb, self._on_done = self._on_done, None
@@ -840,6 +830,7 @@ class App(tk.Tk):
                     self.refresh_map_view()
         except queue.Empty:
             pass
+        self._flush_log(chunks)
         if len(self.mapping) != self._map_n:   # 快速鍵在背景新增了標籤
             self.refresh_map_view()
         self._tick += 1
@@ -874,7 +865,6 @@ class App(tk.Tk):
 
         def done(result):
             level, title, notice = describe_text_action_result(action, text, result, self.mapping)
-            self.text_notice_var.set(f"{title}：{notice}")
             self.status.set(title)
             print(f"[文字處理] {title}：{notice}")
 
@@ -909,8 +899,7 @@ class App(tk.Tk):
 
     def _toggle_preprocess(self):
         preprocess.ENABLED = self.pp_var.get()
-        print("[前處理] " + ("已開啟：全形轉半形 → 隱形字元 → 網頁標籤 → 簡繁統一 → 換行與空白，再送模型"
-                          if preprocess.ENABLED else "已關閉：偵測直接使用原文"))
+        print("[前處理] " + ("已開啟" if preprocess.ENABLED else "已關閉"))
 
     def preview_preprocess(self):
         """另開視窗顯示「送模型的文字」與每個步驟改了什麼 (不會遮蔽、也不會動對照表 / 名單)"""

@@ -15,6 +15,7 @@ import os
 import queue
 import shutil
 import subprocess
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -81,6 +82,7 @@ class ScanTab:
         self._current = None
         self._finalized = set()
         self._draining = False
+        self._see = None            # 本輪要捲動到的檔案 (每輪只捲一次)
         # 圖示要留著參照，否則會被回收而不顯示
         self._icons = {k: make_icon(v[0], v[1]) for k, v in STATES.items()}
 
@@ -230,7 +232,7 @@ class ScanTab:
         self.tree.insert("", "end", iid=iid, text=" " + STATES[state][2], image=self._icons[state],
                          tags=(state,), values=(rel, os.path.splitext(rel)[1].lstrip(".").lower(), "", ""))
 
-    def _set_state(self, iid, state):
+    def _set_state(self, iid, state, refresh=True):
         if not self.tree.exists(iid):
             return
         old = self._st.get(iid)
@@ -239,7 +241,8 @@ class ScanTab:
         self._counts[state] += 1
         self._st[iid] = state
         self.tree.item(iid, text=" " + STATES[state][2], image=self._icons[state], tags=(state,))
-        self._refresh_counts()
+        if refresh:
+            self._refresh_counts()
 
     def _refresh_counts(self):
         for key, var in self._count_vars.items():
@@ -280,7 +283,7 @@ class ScanTab:
             return dest, results, kept, note
 
         def done(res):
-            self._drain()               # 先把剩下的進度處理完
+            self._drain(None)           # 先把剩下的進度全部處理完 (不限時)
             dest, results, kept, note = res
             self.src = folder
             self.dest = dest if kept else None
@@ -345,7 +348,7 @@ class ScanTab:
             if iid not in seen:
                 recs.append({"path": os.path.join(folder, rel), "unsafe": False, "reasons": []})
         try:
-            v.set_results(folder, recs)
+            v.set_results(folder, recs, dest=self.dest)
         except Exception as e:                       # noqa: BLE001
             v.end_scan()
             print(f"[錯誤] 樹狀圖更新失敗：{e}")
@@ -381,27 +384,35 @@ class ScanTab:
         else:
             self._draining = False
 
-    def _drain(self):
+    def _drain(self, budget=0.03):
+        """處理背景丟來的進度。掃描中每輪最多花 budget 秒 (其餘留到下一輪)，
+        圖例數字與捲動每輪只做一次，畫面才不會被大量進度訊息拖住。budget=None 表示全部處理完。"""
+        t0 = time.perf_counter()
+        last = None
         try:
-            while True:
+            while budget is None or time.perf_counter() - t0 < budget:
                 i, total, path, res = self._pq.get_nowait()
-                self.scan_summary.set(f"掃描中… {i}/{total}")
+                last = (i, total)
                 self._on_progress(_norm(path), res)
         except queue.Empty:
             pass
+        if last:
+            self.scan_summary.set(f"掃描中… {last[0]}/{last[1]}")
+            self._refresh_counts()
+            if self._see and self.tree.exists(self._see):
+                self.tree.see(self._see)
 
     def _on_progress(self, iid, res):
         # 前一個「掃描中」的檔案已經處理完 -> 換成「已掃描」
         if self._current and self._current != iid and self._current not in self._finalized:
-            self._set_state(self._current, "done")
+            self._set_state(self._current, "done", refresh=False)
         if res is not None:
-            self._apply_result(iid, res)
+            self._apply_result(iid, res, refresh=False)
             self._current = None
             return
         self._current = iid
-        self._set_state(iid, "scanning")
-        if self.tree.exists(iid):
-            self.tree.see(iid)
+        self._set_state(iid, "scanning", refresh=False)
+        self._see = iid
 
     @staticmethod
     def _state_of(r):
@@ -412,12 +423,12 @@ class ScanTab:
             return "unsafe"
         return "safe"
 
-    def _apply_result(self, iid, r, folder=None):
+    def _apply_result(self, iid, r, folder=None, refresh=True):
         state = self._state_of(r)
         if not self.tree.exists(iid):
             rel = os.path.relpath(r["path"], folder) if folder else os.path.basename(r["path"])
             self._insert(iid, rel, "pending")
-        self._set_state(iid, state)
+        self._set_state(iid, state, refresh=refresh)
         self.tree.item(iid, values=(self._rel.get(iid, ""), r["kind"], r["hits"] or "", _labels_text(r)))
         self._finalized.add(iid)
 
@@ -427,10 +438,11 @@ class ScanTab:
         for r in results:
             iid = _norm(r["path"])
             seen.add(iid)
-            self._apply_result(iid, r, folder)
+            self._apply_result(iid, r, folder, refresh=False)
         for iid in self.tree.get_children():
             if iid not in seen:
-                self._set_state(iid, "skipped")
+                self._set_state(iid, "skipped", refresh=False)
+        self._refresh_counts()
         self._current = None
         self._fill_results(folder, results)
 

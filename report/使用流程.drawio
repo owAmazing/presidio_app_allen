@@ -1,6 +1,6 @@
 <mxfile host="65bd71144e">
     <diagram name="第 1 页" id="H4f0nZwMTvOryInBYRIt">
-        <mxGraphModel dx="2579" dy="3160" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" background="#808080" math="0" shadow="0">
+        <mxGraphModel dx="1406" dy="1825" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" background="#808080" math="0" shadow="0">
             <root>
                 <mxCell id="0"/>
                 <mxCell id="1" parent="0"/>
@@ -8,7 +8,7 @@
                     <mxGeometry height="1180" width="1310" x="-515" y="-260" as="geometry"/>
                 </mxCell>
                 <mxCell id="0xhVRt7J7lSOGlXdembU-61" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#b0e3e6;strokeColor=#0e8088;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="&amp;nbsp; &amp;nbsp; &amp;nbsp; &amp;nbsp; &amp;nbsp; " vertex="1">
-                    <mxGeometry height="770" width="530" x="-470" y="-200" as="geometry"/>
+                    <mxGeometry height="1070" width="530" x="-470" y="-200" as="geometry"/>
                 </mxCell>
                 <mxCell id="uCN3nI4nFWO28iyZ61c3-26" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#b0e3e6;strokeColor=#0e8088;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="&amp;nbsp; &amp;nbsp; &amp;nbsp; &amp;nbsp; &amp;nbsp; &amp;nbsp; &amp;nbsp; " vertex="1">
                     <mxGeometry height="1070" width="660" x="110" y="-200" as="geometry"/>
@@ -150,7 +150,7 @@
                     <mxGeometry relative="1" as="geometry"/>
                 </mxCell>
                 <mxCell id="44" parent="1" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;fontSize=20;fillColor=#b0e3e6;strokeColor=#0e8088;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="Actor" vertex="1">
-                    <mxGeometry height="60" width="30" x="125" y="20" as="geometry"/>
+                    <mxGeometry height="60" width="30" x="170" y="-150" as="geometry"/>
                 </mxCell>
                 <mxCell id="46" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=12;fillColor=#fff2cc;strokeColor=#d6b656;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="mBERT補強人名" vertex="1">
                     <mxGeometry height="30" width="100" x="445" y="570" as="geometry"/>
@@ -222,7 +222,7 @@
                     <mxGeometry relative="1" as="geometry"/>
                 </mxCell>
                 <mxCell id="knx6i-xGX3OflVgV_Aft-74" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="&lt;span style=&quot;&quot;&gt;掃描資料夾&lt;/span&gt;" vertex="1">
-                    <mxGeometry height="60" width="560" x="160" y="-130" as="geometry"/>
+                    <mxGeometry height="60" width="395" x="240" y="-130" as="geometry"/>
                 </mxCell>
                 <mxCell id="knx6i-xGX3OflVgV_Aft-83" edge="1" parent="1" source="7fsqeWg2U-vhPoyof_3M-5" style="edgeStyle=none;html=1;exitX=0;exitY=0;exitDx=0;exitDy=0;entryX=0.997;entryY=0.608;entryDx=0;entryDy=0;entryPerimeter=0;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" target="0xhVRt7J7lSOGlXdembU-62">
                     <mxGeometry relative="1" as="geometry"/>
@@ -230,11 +230,38 @@
                 <mxCell id="knx6i-xGX3OflVgV_Aft-84" parent="1" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;fontSize=20;fillColor=#b0e3e6;strokeColor=#0e8088;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="Actor" vertex="1">
                     <mxGeometry height="60" width="30" x="-345" y="-140" as="geometry"/>
                 </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-73" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="&lt;span style=&quot;&quot;&gt;監控&lt;/span&gt;&lt;div&gt;&lt;span style=&quot;&quot;&gt;&lt;br&gt;&lt;/span&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;&quot;&gt;&lt;br&gt;&lt;/span&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;&quot;&gt;&lt;br&gt;&lt;/span&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;&quot;&gt;&lt;br&gt;&lt;/span&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;&quot;&gt;&lt;br&gt;&lt;/span&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;&quot;&gt;&lt;br&gt;&lt;/span&gt;&lt;/div&gt;" vertex="1">
+                    <mxGeometry height="205" width="450" x="-430" y="460" as="geometry"/>
+                </mxCell>
                 <mxCell id="knx6i-xGX3OflVgV_Aft-86" edge="1" parent="1" source="knx6i-xGX3OflVgV_Aft-85" style="edgeStyle=none;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.25;entryY=0;entryDx=0;entryDy=0;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" target="0xhVRt7J7lSOGlXdembU-62">
                     <mxGeometry relative="1" as="geometry"/>
                 </mxCell>
                 <mxCell id="knx6i-xGX3OflVgV_Aft-85" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="手動增加/刪除資料" vertex="1">
                     <mxGeometry height="60" width="220" x="-440" y="-50" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-61" parent="1" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;fontSize=20;fillColor=#b0e3e6;strokeColor=#0e8088;fontStyle=0;fontFamily=Helvetica;fontColor=#000000;" value="&lt;blockquote style=&quot;margin: 0px 0px 0px 40px; border-width: medium; border-style: none; border-color: currentcolor; border-image: initial; padding: 0px;&quot;&gt;&lt;span&gt;Hacker&lt;/span&gt;&lt;/blockquote&gt;" vertex="1">
+                    <mxGeometry height="60" width="30" x="-440" y="750" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-66" parent="1" style="rounded=0;whiteSpace=wrap;html=1;align=center;fontSize=20;fillColor=#bac8d3;strokeColor=#23445d;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="&lt;div style=&quot;text-align: start;&quot;&gt;&lt;span style=&quot;font-size: 19px; text-wrap-mode: nowrap;&quot;&gt;敏感資料&lt;/span&gt;&lt;/div&gt;" vertex="1">
+                    <mxGeometry height="90" width="265" x="-337.5" y="515" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-71" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#ffe6cc;strokeColor=#d79b00;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="查看/複製" vertex="1">
+                    <mxGeometry height="70" width="160" x="-370" y="740" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-79" edge="1" parent="1" source="LpzD0BEJQCGMTyPIJOCn-71" style="edgeStyle=none;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.313;entryY=1;entryDx=0;entryDy=0;entryPerimeter=0;" target="LpzD0BEJQCGMTyPIJOCn-73">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-80" edge="1" parent="1" source="7fsqeWg2U-vhPoyof_3M-5" style="edgeStyle=none;html=1;exitX=0;exitY=0.75;exitDx=0;exitDy=0;entryX=1;entryY=0;entryDx=0;entryDy=0;" target="LpzD0BEJQCGMTyPIJOCn-66">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-81" parent="1" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;fontSize=20;fillColor=#b0e3e6;strokeColor=#0e8088;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="Actor" vertex="1">
+                    <mxGeometry height="60" width="30" x="-10" y="740" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-82" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fontSize=20;fillColor=#ffe6cc;strokeColor=#d79b00;fontStyle=0;fontFamily=Helvetica;fontColor=#4D4D4D;" value="通知" vertex="1">
+                    <mxGeometry height="70" width="160" x="-200" y="740" as="geometry"/>
+                </mxCell>
+                <mxCell id="LpzD0BEJQCGMTyPIJOCn-83" edge="1" parent="1" source="LpzD0BEJQCGMTyPIJOCn-73" style="edgeStyle=none;html=1;exitX=0.75;exitY=1;exitDx=0;exitDy=0;entryX=0.674;entryY=0.075;entryDx=0;entryDy=0;entryPerimeter=0;" target="LpzD0BEJQCGMTyPIJOCn-82">
+                    <mxGeometry relative="1" as="geometry"/>
                 </mxCell>
             </root>
         </mxGraphModel>

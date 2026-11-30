@@ -19,25 +19,25 @@ SHOW_FILES = True           # 預設：子節點也包含檔案 (工具列可切
 PRINT_TREE = False           # 建好樹後先 print 出來
 PRINT_MAX_LINES = 3000      # print 的行數上限 (避免巨量輸出拖慢)
 
-LEVEL_COLORS = ["#e3d3b5", "#e0a9a0", "#c98ca0", "#d3a9c4", "#d9a3b4"]
-FILE_COLOR = "#d5dde5"
+LEVEL_COLORS = ["#c7d2fe", "#bfdbfe", "#a5d8f3", "#a7e3d4", "#b8e6c1"]   # 由根往深層：靛 → 藍 → 青 → 綠
+FILE_COLOR = "#eef2f7"
 MAX_LABEL = 28
 
 FONT_FAMILY = "Microsoft JhengHei"
-BASE_FONT = 11
+BASE_FONT = 14
 # ---- 版面尺寸 ----
-NODE_H = 26
-MIN_W = 48
-PAD_X = 8
-H_GAP = 6                   # 同一列區塊之間的水平間距
-V_GAP = 44                  # 標題列到第一列的垂直間距 (節點頂到節點頂)
-GR = 12                     # 列與列之間的間距 (匯流線在正中間)
-SP = 16                     # 子區塊相對父節點的縮排 (脊線放在縮排裡)
-IN_GAP = 12                 # 資料夾名稱與它自己的檔案 (同一行) 之間的間距
-CURVE_R = 8                 # 轉角圓弧半徑 (世界座標)
+NODE_H = 40
+MIN_W = 76
+PAD_X = 14
+H_GAP = 10                   # 同一列區塊之間的水平間距
+V_GAP = 68                  # 標題列到第一列的垂直間距 (節點頂到節點頂)
+GR = 18                     # 列與列之間的間距 (匯流線在正中間)
+SP = 26                     # 子區塊相對父節點的縮排 (脊線放在縮排裡)
+IN_GAP = 18                 # 資料夾名稱與它自己的檔案 (同一行) 之間的間距
+CURVE_R = 12                 # 轉角圓弧半徑 (世界座標)
 WORLD_PAD = 20
 MARGIN = 30
-LINE_COLOR = "#c3c3c3"
+LINE_COLOR = "#9aa5b4"#c3c3c3"
 REORDER = True              # 依區塊高度重新排序 (空白最少)；False = 維持資料夾名稱順序
 PREFS = (1.4, 2.2, 4.0)        # 每個資料夾用幾種「子區塊偏好寬高比」各排一次，留下最好的
 FILL_WINDOW = 12            # 依大小重排時，列尾放不下就往後看幾個找放得下的
@@ -445,6 +445,17 @@ def _round_poly(pts, r, steps=4):
     return out
 
 
+def shade(color, f):
+    """#rrggbb 乘上 f：f < 1 變深 (用來做外框)，f > 1 變淺。"""
+    h = color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    if f >= 1:
+        r, g, b = (round(v + (255 - v) * (f - 1)) for v in (r, g, b))
+    else:
+        r, g, b = (round(v * f) for v in (r, g, b))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
 def rounded_rect(c, x1, y1, x2, y2, r, **kw):
     r = max(1, min(r, (y2 - y1) / 2, (x2 - x1) / 2))
     pts = [x1+r, y1, x2-r, y1, x2, y1, x2, y1+r, x2, y2-r, x2, y2,
@@ -462,6 +473,7 @@ class App(tk.Tk):
         self.geometry("1300x740")
 
         self.measure_font = tkfont.Font(family=FONT_FAMILY, size=BASE_FONT)
+        self.measure_font_b = tkfont.Font(family=FONT_FAMILY, size=BASE_FONT, weight="bold")   # 資料夾用粗體
         self.scale = 1.0
         self.sel_path = None
         self.cur_dir = None
@@ -504,7 +516,7 @@ class App(tk.Tk):
         pw.pack(fill="both", expand=True)
 
         left = ttk.Frame(pw)
-        self.canvas = tk.Canvas(left, bg="white", highlightthickness=0)
+        self.canvas = tk.Canvas(left, bg="#f8fafc", highlightthickness=0)
         hs = ttk.Scrollbar(left, orient="horizontal", command=self.canvas.xview)
         vs = ttk.Scrollbar(left, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(
@@ -622,9 +634,11 @@ class App(tk.Tk):
         name = n["name"]
         label = name if len(name) <= MAX_LABEL else name[:MAX_LABEL - 1] + "…"
         n["_label"] = label
-        w = self._wcache.get(label)
+        bold = not n.get("is_file")
+        w = self._wcache.get((label, bold))
         if w is None:
-            w = self._wcache[label] = max(MIN_W, self.measure_font.measure(label) + PAD_X * 2)
+            f = self.measure_font_b if bold else self.measure_font
+            w = self._wcache[(label, bold)] = max(MIN_W, f.measure(label) + PAD_X * 2)
         n["_nw"] = w
         for k in n.get("children", ()):
             self._assign_widths(k)
@@ -703,20 +717,21 @@ class App(tk.Tk):
         c = self.canvas
         sel = n["path"] == self.sel_path
         x1, y1, x2, y2 = self._tx(x - w / 2), self._tx(y - NODE_H / 2), self._tx(x + w / 2), self._tx(y + NODE_H / 2)
-        outline = "#444" if sel else ""
+        outline, ow = ("#1f2937", 3) if sel else (shade(n["color"], 0.8), 1)
         if s >= LOD_NO_ROUND:
-            item = rounded_rect(c, x1, y1, x2, y2, 6 * s, fill=n["color"], outline=outline,
-                                width=2, tags=("node",))
+            item = rounded_rect(c, x1, y1, x2, y2, CURVE_R * s, fill=n["color"], outline=outline,
+                                width=ow, tags=("node",))
         else:
             item = c.create_rectangle(x1, y1, x2, y2, fill=n["color"], outline=outline,
-                                      width=2, tags=("node",))
+                                      width=ow, tags=("node",))
         self.item_node[item] = n
         self.shapes[n["path"]] = item
         self._n_items += 1
         fsize = round(BASE_FONT * s)
         if fsize >= 5:
+            font = (FONT_FAMILY, fsize) if n.get("is_file") else (FONT_FAMILY, fsize, "bold")
             t = c.create_text(self._tx(x), self._tx(y), text=n["_label"],
-                              font=(FONT_FAMILY, fsize), fill="#333", tags=("node",))
+                              font=font, fill="#1f2937", tags=("node",))
             self.item_node[t] = n
             self._n_items += 1
 
@@ -825,11 +840,8 @@ class App(tk.Tk):
             self.open_path(os.path.normpath(os.path.join(ROOT, node["path"])))
 
     def select_node(self, node):
-        for p in self.shapes.values():
-            self.canvas.itemconfig(p, outline="")
-        if node["path"] in self.shapes:
-            self.canvas.itemconfig(self.shapes[node["path"]], outline="#444", width=2)
         self.sel_path = node["path"]
+        self.draw()                                       # 重畫即可更新選取外框
         full = os.path.normpath(os.path.join(ROOT, node["path"])) if node["path"] else ROOT
         if node.get("is_file"):
             self.show_dir(os.path.dirname(full))

@@ -4,6 +4,68 @@
   "c:\\users\\user\\downloads\\專題暫存\\test": {
    "root": "C:\\Users\\User\\Downloads\\專題暫存\\test",
    "files": {
+    "core.py": {
+     "unsafe": true,
+     "reasons": [
+      "含敏感資訊：FILE_NAME×14, FILE_PATH×4, ORGANIZATION×28, CREDENTIAL_LIKE×20, QUOTED_SECRET×25, SWIFT_CODE×1, PERSON×1, EMAIL×1, TW_PHONE×1"
+     ],
+     "size": 30803,
+     "mtime": 1795849741.917376,
+     "alerts": [
+      {
+       "t": "2026-11-30 14:16:45",
+       "kind": "copied",
+       "detail": "已複製到剪貼簿"
+      },
+      {
+       "t": "2026-11-30 14:36:51",
+       "kind": "opened",
+       "detail": "從樹狀圖點擊開啟"
+      }
+     ]
+    },
+    "test.txt": {
+     "unsafe": true,
+     "reasons": [
+      "含敏感資訊：DATE_TIME×13, PERSON×14, US_BANK_NUMBER×2, US_SSN×1"
+     ],
+     "size": 922,
+     "mtime": 1795508337.1628742,
+     "alerts": [
+      {
+       "t": "2026-11-30 14:37:17",
+       "kind": "opened",
+       "detail": "從樹狀圖點擊開啟"
+      }
+     ]
+    },
+    "test2\\PII海報.pdf": {
+     "unsafe": true,
+     "reasons": [
+      "含敏感資訊：FACE×4, PERSON×33, TW_ID×7, FILE_NAME×3, QUOTED_SECRET×5, CREDENTIAL_LIKE×2, ORGANIZATION×19, FILE_PATH×6, LOCATION×3, NRP×3, POSITION×4, IP_ADDRESS×1, DATE_OF_BIRTH×5, GENERIC_SECRET×1, TW_PHONE×1, EMAIL×1, LICENSE_NUMBER×1, INSURANCE_POLICY_NUMBER×1, BANK_ACCOUNT×1, PHONE_NUMBER×2, ADDRESS×2, CASE_NUMBER×1, URL×1, DATE_TIME×3"
+     ],
+     "size": 9188081,
+     "mtime": 1795919530.2884612,
+     "alerts": []
+    },
+    "test2\\ocr_accuracy_test.py": {
+     "unsafe": true,
+     "reasons": [
+      "含敏感資訊：ORGANIZATION×34, FILE_NAME×4, PERSON×1, TW_PHONE×1, QUOTED_SECRET×8, ADDRESS×1, FILE_PATH×3, SWIFT_CODE×2"
+     ],
+     "size": 12870,
+     "mtime": 1789908922.9829967,
+     "alerts": []
+    },
+    "test2\\高雄大學\\212582_0.jpg": {
+     "unsafe": true,
+     "reasons": [
+      "含敏感資訊：ORGANIZATION×7, DATE_TIME×1, FILE_PATH×3"
+     ],
+     "size": 78594,
+     "mtime": 1795422368.959774,
+     "alerts": []
+    },
     "人像.jpg": {
      "unsafe": true,
      "reasons": [
@@ -13,15 +75,23 @@
      "mtime": 1746086517.0244057,
      "alerts": []
     },
-    "test_masked.txt": {
+    "test2\\tool.ipynb": {
      "unsafe": false,
      "reasons": [],
-     "size": 953,
-     "mtime": 1795689351.421681,
+     "size": 8791,
+     "mtime": 1795958210.1643834,
+     "alerts": []
+    },
+    "vedio\\demo_video.mp4": {
+     "unsafe": false,
+     "reasons": [],
+     "size": 319473097,
+     "mtime": 1795575234.1921322,
      "alerts": []
     }
    },
-   "scanned_at": "2026-11-30 10:51:39"
+   "dest": "C:\\Users\\User\\Downloads\\專題暫存\\test_masked_2",
+   "scanned_at": "2026-11-30 14:36:04"
   }
  }
 }
