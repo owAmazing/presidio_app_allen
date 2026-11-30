@@ -6,6 +6,8 @@ scan_tab.py - 「資料夾掃描」分頁
 - 可勾選「產生遮蔽後的檔案」：勾選時會建立 <資料夾名>_masked；不勾選時只檢查，掃描完會把這個副本刪掉
 - 掃描時依序變成：掃描中 → 已掃描 → 最後只分 安全 / 不安全 / 錯誤 / 略過
 - 掃描完在下方列出所有不安全 (含敏感資訊) 的檔案，並顯示整體是否安全
+- 掃描完把結果交給「掃描樹狀圖」(app.scan_tree)：永久記錄、危險檔案換色、之後被開啟 / 複製才跳警告
+  * 掃描期間與掃描完成時「不」跳警告視窗 (掃到危險檔案只在這個分頁標示、樹狀圖換色)
 - 耗時工作交給 app._start 在背景跑；背景只丟訊息進 queue，主執行緒才更新畫面
 外觀 (顏色 / 狀態 / 尺寸) 都在 theme.py。
 """
@@ -111,7 +113,7 @@ class ScanTab:
         hint_label(p, (
             "勾選「產生遮蔽後的檔案」：會在選擇的資料夾「同層」建立 <資料夾名>_masked，先複製所有內容，"
             "再只遮蔽複本裡含敏感資訊的檔案 (檔名不變)。不勾選：只檢查哪些檔案含敏感資訊，掃描完不留下任何副本。"
-            "兩種情況原資料夾都不會被修改。"), pady=(0, 4))
+            "兩種情況原資料夾都不會被修改。掃描完會自動切到「掃描樹狀圖」，危險檔案以紅色標示。"), pady=(0, 4))
 
         # 整體結果 + 摘要
         self.verdict_label = ttk.Label(p, textvariable=self.verdict, style="Title.TLabel")
@@ -245,6 +247,8 @@ class ScanTab:
 
     # ---------------- 掃描 ----------------
     def run(self):
+        if self.app.busy:
+            return
         folder = self.scan_dir.get().strip()
         if not folder or not os.path.isdir(folder):
             messagebox.showinfo("提示", "請先選擇有效的資料夾")
@@ -265,10 +269,14 @@ class ScanTab:
 
         def job():
             print("\n" + "=" * 50)
-            dest, results = core.scan_folder(folder, self.app.mapping, recursive=recursive, progress=progress)
-            kept, note = True, ""
-            if not make_files:
-                kept, note = self._discard_copy(dest, folder, existed_before)
+            try:
+                dest, results = core.scan_folder(folder, self.app.mapping, recursive=recursive, progress=progress)
+                kept, note = True, ""
+                if not make_files:
+                    kept, note = self._discard_copy(dest, folder, existed_before)
+            except Exception:
+                self._tree_end_scan()   # 掃描失敗：解除樹狀圖的「掃描中」狀態 (只動旗標，不碰 tkinter)
+                raise
             return dest, results, kept, note
 
         def done(res):
@@ -278,6 +286,7 @@ class ScanTab:
             self.dest = dest if kept else None
             self.results = results
             self._apply_final(folder, results)
+            self._send_to_tree(folder, results)     # 存永久記錄 + 樹狀圖換色 (不跳警告)
 
             unsafe = [r for r in results if self._state_of(r) == "unsafe"]
             errors = [r for r in results if self._state_of(r) == "error"]
@@ -296,18 +305,50 @@ class ScanTab:
             if note:
                 print(f"[掃描] {note}")
             self.app.refresh_lists()
-
+            # 掃到危險檔案不再跳警告視窗：結果已顯示在本分頁、並在樹狀圖以紅色標示。
+            # (警告視窗只留給「之後危險檔案被開啟 / 複製」，由 scan_tree 負責)
             if unsafe:
-                lines = [f"- {os.path.relpath(r['path'], folder)}" for r in unsafe[:15]]
-                more = f"\n… 另外 {len(unsafe) - 15} 個，請看下方結果表" if len(unsafe) > 15 else ""
-                tail = f"\n\n遮蔽後的資料夾：\n{dest}" if kept else ""
-                messagebox.showwarning("掃描結果：不安全",
-                                       f"共 {len(unsafe)} 個檔案含敏感資訊：\n" + "\n".join(lines) + more + tail)
-            else:
-                messagebox.showinfo("掃描結果：安全", "沒有發現含敏感資訊的檔案。" +
-                                    (f"\n(複製的資料夾：{dest})" if kept else ""))
+                print(f"[掃描] 發現 {len(unsafe)} 個含敏感資訊的檔案，請看「掃描樹狀圖」")
 
+        self._tree_begin_scan()         # 暫停樹狀圖的開啟/複製監控 (掃描本身會讀檔案)
         self.app._start(job, "掃描資料夾中…", done)
+
+    # ---------------- 與掃描樹狀圖串接 ----------------
+    def _tree_view(self):
+        return getattr(self.app, "scan_tree", None)
+
+    def _tree_begin_scan(self):
+        v = self._tree_view()
+        if v is not None:
+            v.begin_scan()
+
+    def _tree_end_scan(self):
+        v = self._tree_view()
+        if v is not None:
+            v.end_scan()
+
+    def _send_to_tree(self, folder, results):
+        """整理成樹狀圖要的格式：每個檔案 (含安全的) 一筆 {path, unsafe, reasons}"""
+        v = self._tree_view()
+        if v is None:
+            return
+        recs, seen = [], set()
+        for r in results:
+            seen.add(_norm(r["path"]))
+            bad = self._state_of(r) == "unsafe"
+            reasons = []
+            if bad:
+                lab = ", ".join(f"{k}×{x}" for k, x in (r.get("labels") or {}).items())
+                reasons.append("含敏感資訊：" + lab if lab else "含敏感資訊")
+            recs.append({"path": r["path"], "unsafe": bad, "reasons": reasons})
+        for iid, rel in self._rel.items():          # 沒出現在結果裡的 (略過) 也要畫在樹上，視為安全
+            if iid not in seen:
+                recs.append({"path": os.path.join(folder, rel), "unsafe": False, "reasons": []})
+        try:
+            v.set_results(folder, recs)
+        except Exception as e:                       # noqa: BLE001
+            v.end_scan()
+            print(f"[錯誤] 樹狀圖更新失敗：{e}")
 
     @staticmethod
     def _discard_copy(dest, folder, existed_before):

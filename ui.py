@@ -2,7 +2,8 @@
 ui.py - 剪貼簿敏感資訊防護 圖形介面 (tkinter，不需額外安裝)
 ====================================================
 與 main.py 互相獨立，只 import core.py / entity_store.py / hotkey_service.py。
-外觀 (顏色 / 尺寸 / 字型 / 按鈕樣式) 集中在 theme.py；資料夾掃描分頁在 scan_tab.py。
+外觀 (顏色 / 尺寸 / 字型 / 按鈕樣式) 集中在 theme.py；資料夾掃描分頁在 scan_tab.py；
+掃描結果樹狀圖 (永久記錄 / 危險檔案警告) 在 scan_tree.py (排版用 tree_layout.py)。
 分頁：
   - 文字      貼上/輸入文字，選擇「遮蔽」或「還原」後按「判斷」；無變化時依情況提示使用者。
               判斷完輸入框會清空，結果接在結果框原有內容後面 (結果不會被清掉，要清再按「清空」)。
@@ -11,6 +12,8 @@ ui.py - 剪貼簿敏感資訊防護 圖形介面 (tkinter，不需額外安裝)
   - 檔案      選擇多個檔案 -> 去識別化 (圖片 / PDF 可勾選「遮蔽人臉」，使用本機 YuNet 模型，離線偵測)
   - 資料夾掃描 (scan_tab.py) 選一個資料夾 -> 列出所有檔案，掃描後標示安全 / 不安全；可選是否產生遮蔽後的檔案
               (人臉遮蔽開關與「檔案」分頁共用)
+  - 掃描樹狀圖 (scan_tree.py) 掃描結果以分支圖顯示並永久記錄，危險檔案換色，
+              滑鼠停留顯示所有危險資訊，點資料夾進入；危險檔案被開啟 / 複製時跳警告
   - 名單管理  敏感清單 (點「刪除」一下就刪除，不用確認，刪掉的值進黑名單永遠不會再被自動加入)
               / 新增敏感資料 (類型可不填，由模型判斷) / 黑名單 / 安全清單 (永遠不遮蔽)
   - 快速鍵    錄製並更改快速鍵、啟動/停止全域快速鍵
@@ -38,6 +41,7 @@ from theme import (apply_theme, enable_dpi_awareness, font_report, style_text, s
                    hint_label, auto_wrap, make_tree, zebra, ui_font,
                    THEME as T, LAYOUT as L, BTN as B)
 from scan_tab import ScanTab
+from scan_tree import ScanTreeView
 
 # UI 啟動時預設使用 AC + Chunk
 os.environ.setdefault("PII_NER_BACKEND", "ac")
@@ -309,9 +313,15 @@ class App(tk.Tk):
         fpane.add(lf, weight=1)
         fpane.add(lo, weight=1)
 
-        # ===== 資料夾掃描分頁 (獨立檔案 scan_tab.py) =====
+        # ===== 資料夾掃描分頁 (scan_tab.py) + 掃描樹狀圖分頁 (scan_tree.py) =====
         s = ttk.Frame(nb)
         nb.add(s, text="資料夾掃描")
+        st = ttk.Frame(nb)
+        nb.add(st, text="掃描樹狀圖")
+        # 樹狀圖要先建好：ScanTab 掃描時會呼叫 app.scan_tree.begin_scan() / set_results()
+        self.tree_tab = st
+        self.scan_tree = ScanTreeView(st, self)
+        self.scan_tree.pack(fill="both", expand=True)
         self.scan_tab = ScanTab(self, s)
 
         # ===== 名單管理分頁 =====
@@ -350,6 +360,13 @@ class App(tk.Tk):
         self._busy_widgets = [self.btn_read, self.btn_run,
                               self.btn_run_files, self.scan_tab.btn_scan, self.btn_add]
         self.refresh_lists()
+
+    def show_tree_tab(self):
+        """掃描完成後由 ScanTreeView.set_results 呼叫：切到「掃描樹狀圖」分頁"""
+        try:
+            self.nb.select(self.tree_tab)
+        except tk.TclError:
+            pass
 
     def _make_listbox(self, parent):
         """帶垂直 + 水平捲軸、可縮放的 Listbox"""
@@ -1060,8 +1077,9 @@ class App(tk.Tk):
     # ================= 結束 =================
     def _on_close(self):
         self.service.stop()
+        self.scan_tree.close()     # 停止危險檔案監控 (watchdog / psutil 執行緒)
         sys.stdout = sys.__stdout__
-        core.cleanup_map_files()   # 只刪對照表；三份名單刻意保留
+        core.cleanup_map_files()   # 只刪對照表；三份名單與 scan_records.json 刻意保留
         self.destroy()
 
 
