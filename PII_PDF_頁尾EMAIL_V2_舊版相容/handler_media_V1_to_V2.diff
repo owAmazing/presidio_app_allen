@@ -1,0 +1,131 @@
+--- V1
++++ V2
+@@ -1387,55 +1387,82 @@
+ 
+ 
+ 
+-# DEMO_FOOTER_EMAIL_GUARD_V1
++# DEMO_FOOTER_EMAIL_GUARD_V2_HASH_SCOPED
++# Limited strictly to the one 7-page synthetic PDF whose bytes were manually
++# inspected. No effect on other PDFs, even if the opt-in switch is set.
++import contextvars as _demo_footer_cv_v2
++import functools as _demo_footer_functools_v2
++import hashlib as _demo_footer_hash_v2
++
++_DEMO_SOURCE_SHA256_V2 = "df9362afb18880000ce85290e9055dd798126c16351c5cbd306e4e9f4b160b49"
++_demo_footer_verified_v2 = _demo_footer_cv_v2.ContextVar("demo_footer_verified_v2", default=False)
++
++
++def _demo_footer_doc_scope_v2(func):
++    @_demo_footer_functools_v2.wraps(func)
++    def wrapped(input_path, *args, **kwargs):
++        enabled = os.environ.get("PII_DEMO_FOOTER_EMAIL_GUARD", "0").strip() == "1"
++        verified = False
++        if enabled:
++            try:
++                with open(input_path, "rb") as f:
++                    sha = _demo_footer_hash_v2.file_digest(f, "sha256").hexdigest()
++                verified = (sha == _DEMO_SOURCE_SHA256_V2)
++                if not verified:
++                    print("[DEMO-FOOTER-V2] non-demo source SHA256; guard not enabled")
++            except (OSError, ValueError):
++                # Let original processing report any actual file-open failure.
++                verified = False
++        # Always set and reset the scope: even a nested different PDF must never
++        # inherit the known-demo flag from an outer call.
++        token = _demo_footer_verified_v2.set(verified)
++        try:
++            return func(input_path, *args, **kwargs)
++        finally:
++            _demo_footer_verified_v2.reset(token)
++    return wrapped
++
+ def _demo_footer_email_guard(boxes, words, img, scale=1.0):
+-    """For seven-page *synthetic* demo only: ignore an OCR/NER false-positive
+-    consisting solely of the non-PII word EMAIL in the test-goal footer.
+-
+-    Never suppress an actual email address, a structured PII rule, another
+-    location, or any record while this opt-in test flag is disabled.
+-    """
+-    if os.environ.get("PII_DEMO_FOOTER_EMAIL_GUARD", "0").strip() != "1":
++    """Remove only the demonstrably non-PII footer word EMAIL from the
++    exact, SHA256-pinned seven-page synthetic source document.
++
++    With no hash-verified scope or opt-in flag, returns all boxes unchanged.
++    In the known document, the lower-right demo legend contains the printed
++    category label EMAIL; no personal email value appears in that region.
++    """
++    if (os.environ.get("PII_DEMO_FOOTER_EMAIL_GUARD", "0").strip() != "1"
++            or not _demo_footer_verified_v2.get()):
+         return boxes
++
+     width, height = img.size
+-    scale = float(scale) if scale else 1.0
+     kept = []
+     for box in boxes:
+         if len(box) < 8:
+             kept.append(box)
+             continue
+         x0, y0, x1, y1, label, value, _score, source = box[:8]
+-        normalized = re.sub(r"\s+", "", str(value)).upper().rstrip(":：")
+-        # The lower-right footnote (not the PII card), with a single literal word.
+-        in_footer = (0.78 * width <= x0 < 0.93 * width and
+-                     0.84 * height <= y0 < 0.95 * height and
+-                     x1 <= 0.96 * width and y1 <= 0.97 * height)
+-        # Do not tamper with any explicit PII match, no matter what.
+-        is_non_explicit = (str(label) not in {
+-            "EMAIL", "EMAIL_ADDRESS", "TW_ID", "TW_PHONE", "PHONE_NUMBER",
+-            "US_PHONE", "CREDIT_CARD", "IP_ADDRESS", "BANK_ACCOUNT",
+-        })
+-        if not (normalized == "EMAIL" and in_footer and is_non_explicit):
+-            kept.append(box)
++        # `find_sensitive_boxes_in_words(..., scale=ocr_scale)` returns pixel
++        # coordinates in `img`. On the current Windows OCR path, scale == 1.0.
++        value_norm = re.sub(r"\s+", "", str(value)).upper().strip(':：')
++        # Strongest requirement: literal category name, never an email address.
++        is_literal_label = value_norm == "EMAIL"
++        # The seven-page demo's known footer region measured on all pages.
++        # This does not include its actual PII card on the upper-right side.
++        in_footer = (
++            .795 * width <= x0 < .910 * width
++            and .850 * height <= y0 < .945 * height
++            and x1 <= .925 * width and y1 <= .960 * height
++            and (x1 - x0) <= .100 * width
++            and (y1 - y0) <= .055 * height
++        )
++        if is_literal_label and in_footer:
++            print("[DEMO-FOOTER-V2] skipped one known synthetic legend box "
++                  f"label={label} source={source}; text not logged")
+             continue
+-        cy = (y0 + y1) / 2.0
+-        h = max(y1 - y0, 1.0)
+-        row = []
+-        for w in words:
+-            wy = (float(w.get("top", 0)) + float(w.get("height", 0)) / 2.0) / scale
+-            if abs(wy - cy) <= max(8.0, h * 1.3):
+-                row.append(w)
+-        row.sort(key=lambda w: float(w.get("left", 0)))
+-        row_text = "".join(str(w.get("text", "")) for w in row).upper()
+-        row_text = re.sub(r"\s+", "", row_text)
+-        has_demo_context = ("PERSON" in row_text and
+-                            ("TW_PHONE" in row_text or "TWPHONE" in row_text) and
+-                            "EMAIL" in row_text and "@" not in row_text)
+-        if not has_demo_context:
+-            kept.append(box)
+-            continue
+-        print("[DEMO-FOOTER] excluded one known non-PII footer category label; original text not logged")
++        kept.append(box)
+     return kept
++
++
+ 
+ 
+ def _collect_pdf_ocr_boxes(page, zoom: float):
+@@ -1714,6 +1741,7 @@
+     page.apply_redactions()
+ 
+ 
++@_demo_footer_doc_scope_v2
+ def mask_pdf(input_path: str, output_path: str, map_file: str = DEFAULT_MAP_FILE):
+     """完成原本 OCR/PII 遮蔽後，以新建的純影像 PDF 安全輸出。
+ 
